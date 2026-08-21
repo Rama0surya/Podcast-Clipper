@@ -1,0 +1,149 @@
+/* ==========================================================================
+   Podcast Clipper - tema Web UI
+
+   Teknik kunci: Streamlit menambahkan class `st-key-<key>` pada wrapper tiap
+   widget yang diberi `key=`. Jadi widget SPESIFIK bisa ditata tanpa menyentuh
+   yang lain - inilah cara melakukan CSS bedah di Streamlit.
+
+   Semua di sini murni kosmetik. Kalau file ini gagal dimuat, UI tetap berfungsi.
+   ========================================================================== */
+
+:root {
+    --pc-accent: #FF3B30;
+    --pc-accent-soft: rgba(255, 59, 48, 0.12);
+    --pc-panel: rgba(255, 255, 255, 0.03);
+    --pc-border: rgba(255, 255, 255, 0.10);
+    --pc-muted: rgba(255, 255, 255, 0.55);
+}
+
+/* --- lebar konten & jarak atas --------------------------------------- */
+div[data-testid="stMainBlockContainer"] {
+    padding-top: 2.2rem;
+    max-width: 1400px;
+}
+
+/* Streamlit menempelkan anchor link pada tiap heading; tidak perlu di sini. */
+[data-testid="stHeaderActionElements"] {
+    display: none !important;
+}
+
+/* --- header brand ----------------------------------------------------- */
+.pc-brand {
+    display: flex;
+    align-items: baseline;
+    gap: 0.65rem;
+    margin: 0 0 0.15rem 0;
+    padding: 0;
+    line-height: 1.1;
+}
+
+.pc-brand__name {
+    font-size: 2.05rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+}
+
+.pc-brand__dot {
+    color: var(--pc-accent);
+}
+
+.pc-brand__version {
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--pc-muted);
+    padding: 0.12rem 0.5rem;
+    border: 1px solid var(--pc-border);
+    border-radius: 999px;
+}
+
+.pc-tagline {
+    color: var(--pc-muted);
+    font-size: 0.92rem;
+    margin: 0 0 1.1rem 0;
+}
+
+/* --- pil status (dipakai panel kesehatan) ----------------------------- */
+.pc-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.82rem;
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid var(--pc-border);
+    margin-right: 0.35rem;
+}
+
+.pc-pill--ok    { border-color: rgba(45, 179, 158, 0.5); }
+.pc-pill--warn  { border-color: rgba(245, 166, 35, 0.5); }
+.pc-pill--err   { border-color: rgba(255, 59, 48, 0.5); }
+
+/* --- panel bernomor di tab Manual ------------------------------------- */
+.pc-step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.55rem;
+    height: 1.55rem;
+    border-radius: 999px;
+    background: var(--pc-accent-soft);
+    color: var(--pc-accent);
+    font-weight: 700;
+    font-size: 0.85rem;
+    margin-right: 0.5rem;
+}
+
+.pc-step-title {
+    font-size: 1.02rem;
+    font-weight: 700;
+    margin: 0 0 0.15rem 0;
+}
+
+/* --- tab lebih menonjol ------------------------------------------------ */
+button[data-baseweb="tab"] {
+    font-size: 0.98rem !important;
+    font-weight: 600 !important;
+}
+
+/* --- expander "lanjutan": summary & isi menyatu ------------------------ */
+div[class*="st-key-adv_"] details {
+    border: 1px solid var(--pc-border);
+    border-radius: 10px;
+    background: var(--pc-panel);
+}
+
+div[class*="st-key-adv_"] details > summary {
+    padding: 0.55rem 0.8rem;
+    border-radius: 10px;
+}
+
+div[class*="st-key-adv_"] details[open] > summary {
+    border-bottom: 1px solid var(--pc-border);
+    border-radius: 10px 10px 0 0;
+}
+
+div[class*="st-key-adv_"] details > summary:focus-visible {
+    outline: none;
+    text-decoration: underline;
+}
+
+/* --- tombol utama tiap tab: dibuat tebal & lebar ----------------------- */
+div[class*="st-key-run_"] button {
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    padding-top: 0.6rem;
+    padding-bottom: 0.6rem;
+}
+
+/* --- kartu hasil ------------------------------------------------------- */
+.pc-card-meta {
+    color: var(--pc-muted);
+    font-size: 0.82rem;
+    margin-bottom: 0.3rem;
+}
+
+/* --- layar sempit ------------------------------------------------------ */
+@media (max-width: 640px) {
+    .pc-brand { flex-direction: column; align-items: flex-start; gap: 0.2rem; }
+    .pc-brand__name { font-size: 1.6rem; }
+}

@@ -1,0 +1,65 @@
+{
+  "note": "Dibuat otomatis oleh setup_assets.py. Aman dihapus - jalankan ulang untuk regenerasi.",
+  "entries": [
+    {
+      "name": "click_01.wav",
+      "kind": "sfx",
+      "path": "assets\\sfx\\click_01.wav",
+      "source": "ffmpeg-lavfi",
+      "url": "",
+      "sha256": "85f5ec893e36bbae1912680b6aa863ecd36758c06e4587743d9a902402d7d56a",
+      "bytes": 17358,
+      "license": "generated-public-domain",
+      "generated": true,
+      "note": "klik tepat di titik potong opening"
+    },
+    {
+      "name": "ding_01.wav",
+      "kind": "sfx",
+      "path": "assets\\sfx\\ding_01.wav",
+      "source": "ffmpeg-lavfi",
+      "url": "",
+      "sha256": "ba0b79756bb77956417b34025c7e4e357fb764f6eb3ec203e02d081489fd68fb",
+      "bytes": 86478,
+      "license": "generated-public-domain",
+      "generated": true,
+      "note": "penekanan kata penting"
+    },
+    {
+      "name": "impact_01.wav",
+      "kind": "sfx",
+      "path": "assets\\sfx\\impact_01.wav",
+      "source": "ffmpeg-lavfi",
+      "url": "",
+      "sha256": "78709a46a73893b4081fafd1d7379347379f204d8ad201e34f117150e3998d37",
+      "bytes": 115278,
+      "license": "generated-public-domain",
+      "generated": true,
+      "note": "hentakan di awal hook"
+    },
+    {
+      "name": "riser_01.wav",
+      "kind": "sfx",
+      "path": "assets\\sfx\\riser_01.wav",
+      "source": "ffmpeg-lavfi",
+      "url": "",
+      "sha256": "b062addc6a0ac6fa4d4f3a044dbd42554a6c9bf4dec61a39d72a9db25ca8e8ff",
+      "bytes": 288078,
+      "license": "generated-public-domain",
+      "generated": true,
+      "note": "build-up sebelum punchline"
+    },
+    {
+      "name": "whoosh_01.wav",
+      "kind": "sfx",
+      "path": "assets\\sfx\\whoosh_01.wav",
+      "source": "ffmpeg-lavfi",
+      "url": "",
+      "sha256": "d4c3b626b18f6e44897eaaa10c55f8711e7c973983e8a6f5e7e6661590f93be2",
+      "bytes": 134478,
+      "license": "generated-public-domain",
+      "generated": true,
+      "note": "transisi / pergantian scene"
+    }
+  ]
+}

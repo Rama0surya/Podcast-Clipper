@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pyc
+.env
+custom_providers.json
+temp/*
+output/*
+!temp/.gitkeep
+!output/.gitkeep
