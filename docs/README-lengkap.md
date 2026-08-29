@@ -312,15 +312,28 @@ Kalau nemu masalah spesifik Windows yang belum tertangani, kabari — akan diper
   video** — bukan untuk menghindari klaim, dan memang tidak bisa: transformasi
   seperti itu tidak menghapus hak cipta dan tidak andal menghindari Content ID.
   Untuk jalur aman komersial, pakai sumber **Pexels** (CC0) atau folder lokal.
-- **Emoji di caption** bergantung font emoji sistem (lihat bagian Instalasi).
-  Catatan: libass merender emoji secara **monokrom**; emoji berwarna hanya muncul
-  di hook card (yang dirender Pillow), bukan di caption per-kata.
+- **Emoji sekarang di-overlay sebagai PNG berwarna**, bukan lagi ditempel ke teks
+  caption. Sebabnya: libass merender emoji **monokrom** dan seukuran huruf,
+  sehingga praktis tidak terbaca sebagai emoji — itu keluhan "emote tidak berasa".
+  Sejak v10 emoji dirender Pillow (`src/emoji_overlay.py`) pada ~16% lebar frame
+  dengan animasi pop, lalu ditumpuk lewat filter yang sudah ada — tanpa pass
+  encode tambahan. Kata yang dapat emoji dipilih LLM dalam panggilan yang **sama**
+  dengan pemilihan kata kunci caption, jadi tidak menambah biaya API.
+  Butuh font emoji berwarna: `setup_assets.py` mengunduh Noto Color Emoji (~10 MB),
+  atau Segoe UI Emoji bawaan Windows sudah cukup. Kalau tidak ada, emoji dilewati
+  dan statusnya kelihatan di panel **Asset health**.
 - **BGM tidak diunduh otomatis** oleh `setup_assets.py`. Musik "bebas royalti" punya
   syarat berbeda-beda (atribusi, larangan monetisasi), jadi lebih jujur kalau kamu
   yang memilih. Lihat `assets/music/README.txt`.
 - **Semua fitur aktif secara default kecuali closing/CTA.** BGM, SFX, punch-in,
   b-roll Pexels, trim, caption otomatis — semua hidup. Konsekuensinya render paling
   lambat (~40-50 detik per klip). Matikan `trim_silence` kalau butuh cepat.
+- **`sfx_on_emphasis` DINYALAKAN sejak v10** (sebelumnya `False`). Itu penyebab
+  utama "sound effect tidak terasa": hook, transition, dan cut ketiganya berbunyi
+  di **4 detik pertama**, sehingga sisa 30-60 detik klip benar-benar tanpa satu pun
+  sound effect. `sfx_gain_db` juga naik dari −5 ke −2 dB, karena `loudnorm` bekerja
+  di premix dan mengintegrasi pelan sehingga transien pendek tertekan relatif
+  terhadap suara bicara yang kontinu.
 - **Klip pendek disaring.** Minimum 25 detik, dan klip di bawah 30 detik hanya lolos
   kalau skornya ≥ 8. Awal klip juga dimundurkan sampai kalimat utuh (maks 8 detik)
   supaya pertanyaan pemicunya ikut terbawa — klip yang mulai di tengah jawaban
@@ -332,13 +345,30 @@ Kalau nemu masalah spesifik Windows yang belum tertangani, kabari — akan diper
 - **Ujung klip dimajukan sampai kalimat tuntas** (maks 6 detik), memanfaatkan
   tanda baca yang dibawa transkrip Whisper. Kalau tidak ada tanda baca dalam
   jendela itu, dipakai jeda bicara terdekat.
+- **Aturan tanda baca saja tidak cukup, jadi ada pass refine (v10).**
+  `_extend_to_sentence_end` berhenti di **titik PERTAMA** dalam jendela lookahead,
+  padahal satu gagasan sering butuh dua sampai tiga kalimat — itulah sebab klip
+  berhenti tepat sebelum punchline. `refine_batas_klip()` mengirim transkrip
+  ±25 detik di sekitar kandidat lalu meminta model menentukan titik potong yang
+  benar-benar memuat setup **dan** payoff. Satu panggilan murah per klip.
+  Pengaman: hasil di luar rentang konteks yang dilihat model ditolak sebagai
+  halusinasi, dan kegagalan apa pun jatuh ke batas hasil aturan. Matikan lewat
+  `refine_boundaries` / `--no-refine-boundaries`.
+- **Hook ditulis ulang setelah batas final (v10).** `hook_caption` bawaan ditulis
+  saat scan window 8 menit, sebelum batas klip ada — jadi sering menggambarkan
+  sesuatu yang ujungnya tidak masuk ke klip. `tulis_hook()` meminta 3 varian
+  terhadap teks klip yang sebenarnya lalu memakai yang skornya tertinggi.
+  Matikan lewat `rewrite_hook` / `--no-rewrite-hook`.
 - **Trim jeda & filler AKTIF sejak v6.** Editor memangkas tanpa ampun, tapi ini
   menambah 2 pass encode. Render per klip naik dari ~12 detik jadi ~35 detik.
   Matikan lewat tab Kustomisasi Gaya kalau kecepatan lebih penting.
-- **Punch-in bergantung pada `_is_emphasis` berbasis regex**, yang hanya mengenali
-  angka, nominal, dan beberapa kata. Pada klip tanpa kata-kata itu, punch bisa cuma
-  muncul sekali atau tidak sama sekali. Perbaikan sebenarnya: minta LLM menandai
-  kata paling berdampak per klip.
+- **Punch-in dan SFX penekanan sekarang mengikuti kata kunci pilihan LLM.**
+  Sebelumnya keduanya bersandar pada regex `_is_emphasis` yang cuma mengenali
+  angka, nominal, dan segelintir kata — pada klip tanpa kata-kata itu, punch bisa
+  muncul sekali atau tidak sama sekali. Sejak v10 sumbernya `highlight.keywords`
+  (regex tetap jadi cadangan). Karena **sumbernya sama**, zoom dan bunyi jatuh di
+  kata yang persis sama — itu yang membuatnya terbaca sebagai keputusan editing,
+  bukan efek acak.
 - **Mode `crop` butuh model YuNet.** OpenCV 5.0 menghapus `cv2.CascadeClassifier`
   dan tidak lagi memaketkan file XML haarcascade, jadi deteksi wajah sekarang memakai
   `FaceDetectorYN` (YuNet) yang butuh model ONNX ~232 KB. `setup_assets.py`
@@ -369,8 +399,24 @@ Diselidiki langsung (2026-08-18), dan hasilnya perlu diketahui sebelum berharap:
 Jadi urutan BGM-nya begini:
 
 ```
-assets/music/ milikmu  →  ElevenLabs per-klip (opsional)  →  pad prosedural ffmpeg
+assets/music/<mood>/  →  assets/music/  →  ElevenLabs per-klip  →  pad prosedural
 ```
+
+**Pustaka per-mood (v10).** `pick_bgm` dulu SELALU mengembalikan file pertama di
+`assets/music/` urut abjad — artinya setiap klip dalam satu batch memakai lagu
+yang sama persis, dan mood yang sudah dipilih LLM cuma dipakai untuk pad
+prosedural (yang tidak pernah jalan selama ada file musik). Itu penyebab langsung
+kesan "musiknya berulang".
+
+Sekarang taruh lagu di subfolder mood — `tenang`, `hangat`, `tegang`, `gelap`,
+`netral` — dan program memilih folder yang cocok dengan topik klip, lalu memutar
+varian di dalamnya berdasarkan indeks klip (deterministik, jadi render ulang klip
+yang sama menghasilkan musik yang sama). Tiga lagu per mood sudah cukup.
+
+Pustaka lama tanpa subfolder tetap kebaca apa adanya, dan panel **Asset health**
+akan memberi tahu kalau pustakamu masih datar. Punya langganan **Google AI Pro**?
+Flow Music bisa dipakai membuat trek instrumental sendiri untuk mengisi folder ini
+— lihat `assets/music/README.txt`.
 
 Pad prosedural **jujur saja adalah ambient sederhana, bukan lagu** — tapi karena BGM
 di sini diletakkan di −22 dB dan di-duck di bawah suara, pad justru sering lebih pas
@@ -403,6 +449,16 @@ Ada dua cara, dipilih di tab **⚡ Auto**:
 Diverifikasi 2026-08-18: endpoint OpenAI-compatible **menolak** input video
 (`Invalid content part type: video_url`), jadi mode kedua memakai SDK native
 `google-genai` dan otomatis dinonaktifkan untuk provider lain.
+
+**Perubahan v10.** Daftar model tidak lagi ditulis mati di kode: diambil langsung
+dari endpoint `/models` milik API key-mu (`gemini_video.daftar_model()`), jadi
+tidak pernah basi. Daftar hardcode sebelumnya menyebabkan dua masalah sekaligus —
+model baru tidak bisa dipilih, dan model yang sudah ditarik Google tetap
+ditawarkan lalu gagal HTTP 404 saat dipakai. Ditambahkan juga
+`find_highlights_from_file()` yang mengunggah lewat File API, sehingga video
+lokal (bukan cuma YouTube publik) ikut bisa "ditonton". Retry sekarang juga
+menangani HTTP 429 dengan jeda lebih panjang, karena kuota free tier dihitung
+per menit.
 
 **Whisper tetap jalan di kedua mode.** Caption per-kata butuh timestamp level kata
 yang tidak diberikan Gemini. Jadi mode video memperbaiki *pemilihan momen*, bukan

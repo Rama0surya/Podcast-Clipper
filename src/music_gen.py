@@ -134,8 +134,13 @@ def mood_untuk(highlight, style=None, llm_cfg=None) -> str:
     return DEFAULT_MOOD
 
 
-def pastikan_ada_bgm(style, highlight=None, llm_cfg=None, durasi: float = 45.0):
+def pastikan_ada_bgm(style, highlight=None, llm_cfg=None, durasi: float = 45.0,
+                     mood: str = ""):
     """Sediakan BGM prosedural. Return path, atau None kalau dimatikan/gagal.
+
+    `mood` boleh diisi pemanggil kalau sudah dihitung di tempat lain - itu yang
+    dilakukan audio_design.resolve_bgm, supaya LLM penentu mood tidak dipanggil
+    dua kali untuk satu klip yang sama.
 
     Hasilnya di-cache per (mood, durasi) supaya render berikutnya tidak menyintesis
     ulang - pembuatan pad 45 detik makan beberapa detik, dan itu sia-sia kalau
@@ -144,7 +149,9 @@ def pastikan_ada_bgm(style, highlight=None, llm_cfg=None, durasi: float = 45.0):
     if not getattr(style, "bgm_fallback_procedural", True):
         return None
 
-    mood = mood_untuk(highlight, style, llm_cfg)
+    mood = (mood or "").strip().lower()
+    if mood not in MOOD_PRESETS:
+        mood = mood_untuk(highlight, style, llm_cfg)
     cache = _cache_path(mood, durasi)
     if cache.is_file() and cache.stat().st_size > 10000:
         print(f"[music_gen] pad '{mood}' dari cache")

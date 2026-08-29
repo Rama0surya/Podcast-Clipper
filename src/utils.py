@@ -43,11 +43,21 @@ def encoder_args(style=None, quality: str = "final") -> list:
         enc = "h264_nvenc" if has_nvenc() else "libx264"
 
     if enc == "h264_nvenc":
-        cq = int(getattr(style, "nvenc_cq", 21) if style else 21)
+        cq = int(getattr(style, "nvenc_cq", 19) if style else 19)
         if quality == "intermediate":
             cq = max(1, cq - 2)
-        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr",
-                "-cq", str(cq), "-b:v", "0"]
+        preset = getattr(style, "nvenc_preset", "p6") if style else "p6"
+        args = ["-c:v", "h264_nvenc", "-preset", preset, "-tune", "hq",
+                "-rc", "vbr", "-cq", str(cq), "-b:v", "0",
+                "-profile:v", "high", "-bf", "3"]
+        # AQ dan lookahead menekan banding pada gradien halus - paling kelihatan
+        # di background blur mode "fit", yang mengisi hampir separuh frame.
+        if getattr(style, "nvenc_spatial_aq", True) if style else True:
+            args += ["-spatial-aq", "1", "-aq-strength", "8"]
+        la = int(getattr(style, "nvenc_lookahead", 20) if style else 20)
+        if la > 0:
+            args += ["-rc-lookahead", str(la)]
+        return args
 
     crf = int(getattr(style, "x264_crf", 18) if style else 18)
     preset = getattr(style, "x264_preset", "veryfast") if style else "veryfast"

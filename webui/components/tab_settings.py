@@ -200,6 +200,18 @@ def _layanan_lain():
                 "a password."
             )
 
+            style = st.session_state.style
+            style.abort_on_low_res = st.checkbox(
+                "Stop the run if the source is too low-res",
+                value=style.abort_on_low_res,
+                help="Off by default it only warns, and the warning is easy to miss - "
+                     "you end up with a blurry file you already treated as finished.",
+            )
+            if style.abort_on_low_res:
+                style.min_source_height = st.slider(
+                    "Minimum source height (px)", 360, 1080,
+                    int(style.min_source_height), step=60)
+
 
 def _transkripsi_encoding():
     with st.container(border=True):
@@ -229,3 +241,20 @@ def _transkripsi_encoding():
             key="set_encoder",
             help="auto = use NVENC when an NVIDIA GPU is available.",
         )
+        if style.video_encoder in ("auto", "h264_nvenc"):
+            c1, c2 = st.columns(2)
+            with c1:
+                style.nvenc_cq = st.slider(
+                    "NVENC quality (cq)", 15, 28, int(style.nvenc_cq),
+                    help="Lower = better and larger. TikTok/IG re-encode whatever you "
+                         "upload, so artefacts from this pass get carried through and "
+                         "made worse - spending a little extra bitrate here pays off.")
+            with c2:
+                presets_nvenc = ["p4", "p5", "p6", "p7"]
+                style.nvenc_preset = st.selectbox(
+                    "NVENC preset", presets_nvenc,
+                    index=presets_nvenc.index(style.nvenc_preset)
+                    if style.nvenc_preset in presets_nvenc else 2,
+                    help="Slower preset = better quality at the same size. A modern "
+                         "GPU is far faster than this pipeline needs, so p6 is "
+                         "effectively free. Drop to p4 on an older card.")

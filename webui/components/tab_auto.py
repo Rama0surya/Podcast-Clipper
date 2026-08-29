@@ -79,6 +79,18 @@ def render():
             sebab = alasan or "This mode needs a YouTube link, not a local file."
             st.caption(f"Second option disabled: {sebab}")
         elif style.highlight_source == "gemini_video":
+            # Daftar model ditanya langsung ke key yang dipakai. Sebelumnya
+            # dikunci di konstanta, jadi model baru tidak bisa dipilih dan model
+            # yang sudah ditarik tetap ditawarkan lalu gagal 404 saat dipakai.
+            tersedia = gemini_video.daftar_model(gemini_key)
+            sekarang = style.gemini_video_model or gemini_video.model_default(gemini_key)
+            if sekarang not in tersedia:
+                tersedia = [sekarang] + tersedia
+            style.gemini_video_model = st.selectbox(
+                "Gemini model", tersedia, index=tersedia.index(sekarang),
+                key="run_gemini_model",
+                help="Read live from your API key, so it is never out of date.",
+            )
             st.warning(
                 "Gemini watches the entire video. **Heavy on quota** - one long "
                 "podcast costs around 424,000 tokens and takes 1-2 minutes. What you "

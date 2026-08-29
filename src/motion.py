@@ -15,23 +15,36 @@ Biaya: sekitar +17% waktu encode pada 1080x1920.
 
 
 def pick_punch_moments(words, total_duration: float, style,
-                       hook_duration: float = 0.0) -> list:
+                       hook_duration: float = 0.0, keywords=None) -> list:
     """Pilih detik-detik yang layak diberi punch-in.
 
-    Sumbernya kata yang lolos captions._is_emphasis (angka, nominal rupiah, kata
-    berintensitas). Dibatasi jumlah dan jarak supaya tidak jadi gimmick - punch
-    yang terlalu sering justru terasa murahan.
+    `keywords` adalah kata paling berdampak pilihan LLM (lihat
+    highlight_finder.pilih_kata_kunci_dan_emoji). Kalau ada, kata-kata itu yang
+    diprioritaskan; sisa slot baru diisi dari regex `_is_emphasis`.
+
+    KENAPA BEGINI. Regex-nya cuma mengenali angka, nominal, dan segelintir kata
+    ("gila", "banget", "parah"). Pada klip yang tidak memuat kata-kata itu, punch
+    bisa muncul sekali atau tidak sama sekali - dan framing yang diam total
+    sepanjang klip adalah penanda paling kentara bahwa video tidak disunting
+    manusia. LLM sudah dipanggil untuk memilih kata kunci caption; memakai
+    hasilnya di sini tidak menambah satu pun panggilan API.
+
+    Bonus penting: sumbernya SAMA dengan cue SFX penekanan, jadi zoom dan bunyi
+    jatuh di kata yang sama. Itu yang membuatnya terbaca sebagai keputusan
+    editing, bukan efek acak.
     """
     if not getattr(style, "punch_enabled", True) or not words:
         return []
 
-    from .captions import _is_emphasis
+    from .captions import _is_emphasis, _normalisasi_kata
 
     jarak_min = float(getattr(style, "punch_min_gap_sec", 6.0))
     maks = int(getattr(style, "punch_max", 4))
     hold = float(getattr(style, "punch_hold_sec", 1.2))
 
-    kandidat = []
+    kw = {_normalisasi_kata(k) for k in (keywords or []) if _normalisasi_kata(k)}
+
+    utama, cadangan = [], []
     for w in words:
         # jangan menabrak area opening (masih ada kartu hook di layar) dan
         # jangan terlalu mepet ujung klip
@@ -39,18 +52,26 @@ def pick_punch_moments(words, total_duration: float, style,
             continue
         if w.start >= total_duration - hold - 0.5:
             continue
-        if _is_emphasis(w.text):
-            kandidat.append(float(w.start))
+        if kw and _normalisasi_kata(w.text) in kw:
+            utama.append(float(w.start))
+        elif _is_emphasis(w.text):
+            cadangan.append(float(w.start))
 
-    terpilih, terakhir = [], -999.0
-    for t in kandidat:
-        if t - terakhir < jarak_min:
-            continue
-        terpilih.append(t)
-        terakhir = t
-        if len(terpilih) >= maks:
-            break
-    return terpilih
+    def muat(t, sudah):
+        return all(abs(t - x) >= jarak_min for x in sudah)
+
+    # Dua lintasan: kata kunci LLM dulu, baru regex mengisi sisa slot. Dengan
+    # begitu kata kunci tidak pernah kalah cuma karena kata regex kebetulan
+    # muncul lebih dulu di timeline.
+    terpilih = []
+    for sumber in (utama, cadangan):
+        for t in sumber:
+            if len(terpilih) >= maks:
+                break
+            if muat(t, terpilih):
+                terpilih.append(t)
+
+    return sorted(terpilih)
 
 
 def build_zoom_expression(moments, style) -> str:

@@ -7,3 +7,6 @@ temp/*
 output/*
 !temp/.gitkeep
 !output/.gitkeep
+
+# Font emoji berwarna ~10 MB, diunduh setup_assets.py - tidak perlu masuk repo
+assets/fonts/NotoColorEmoji.ttf

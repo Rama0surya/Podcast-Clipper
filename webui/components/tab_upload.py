@@ -54,6 +54,7 @@ def render():
                 path = pr.run_download_youtube(
                     st.session_state.youtube_url, str(config.TEMP_DIR), progress_cb=cb,
                     cookiefile=st.session_state.get("cookiefile", "").strip(),
+                    style=st.session_state.get("style"),
                 )
                 st.session_state.video_path = path
                 st.session_state.video_name = Path(path).name

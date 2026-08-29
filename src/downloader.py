@@ -58,7 +58,8 @@ def is_youtube_url(url: str) -> bool:
     return bool(YOUTUBE_URL_PATTERN.match((url or "").strip()))
 
 
-def download_youtube(url: str, out_dir: str, progress_cb=None, cookiefile: str = None) -> str:
+def download_youtube(url: str, out_dir: str, progress_cb=None, cookiefile: str = None,
+                     abort_on_low_res: bool = False, min_height: int = 720) -> str:
     """
     Download video YouTube ke `out_dir`, return path file mp4 hasil download.
     progress_cb(message, fraction) : dipanggil berkala selama download (dipakai Web UI).
@@ -148,14 +149,28 @@ def download_youtube(url: str, out_dir: str, progress_cb=None, cookiefile: str =
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=True)
                 filepath = ydl.prepare_filename(info)
-            if client in LOW_QUALITY_CLIENTS:
-                warn = (f"video diunduh lewat client '{label}' yang hanya menyediakan "
-                        f"resolusi rendah ({info.get('height') or '?'}p). Hasil render "
-                        f"1080x1920 akan terlihat buram. Untuk kualitas penuh, isi "
-                        f"'cookiefile' dengan cookies browser.")
+            # Periksa tinggi SEBENARNYA, bukan sekadar client mana yang dipakai:
+            # video bisa saja memang cuma 480p walau diunduh lewat client default.
+            tinggi = int(info.get("height") or 0)
+            rendah = (client in LOW_QUALITY_CLIENTS) or (0 < tinggi < int(min_height))
+            if rendah:
+                warn = (f"sumber cuma {tinggi or '?'}p"
+                        + (f" (client '{label}' memang hanya menyediakan resolusi rendah)"
+                           if client in LOW_QUALITY_CLIENTS else "")
+                        + f". Hasil render 1080x1920 akan terlihat buram. Untuk "
+                          f"kualitas penuh, isi 'cookiefile' dengan cookies browser.")
+                if abort_on_low_res:
+                    # Dihentikan, bukan sekadar diperingatkan. Peringatan di log
+                    # gampang terlewat, dan hasilnya file buram yang terlanjur
+                    # dianggap jadi lalu diposting.
+                    raise DownloadError(
+                        f"Download dihentikan: {warn}\n"
+                        f"Matikan 'abort_on_low_res' kalau memang mau melanjutkan "
+                        f"dengan sumber {tinggi or '?'}p."
+                    )
                 print(f"[downloader] PERINGATAN: {warn}")
                 if progress_cb:
-                    progress_cb(f"WARNING: the source is only {info.get('height') or '?'}p", 0.96)
+                    progress_cb(f"WARNING: the source is only {tinggi or '?'}p", 0.96)
             break
         except yt_dlp.utils.DownloadError as exc:
             last_error = exc

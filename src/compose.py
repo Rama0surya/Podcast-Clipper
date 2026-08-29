@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 import config
 from . import (utils, reframe as reframe_mod, captions as captions_mod, hook_card,
-               trimmer, color, audio_design, broll, motion)
+               trimmer, color, audio_design, broll, motion, emoji_overlay)
 from .style import StyleOptions
 
 ProgressCB = Optional[Callable[[str, float], None]]
@@ -191,7 +191,8 @@ def ekstrak_still_pembuka(sumber: str, out_png: str, style: StyleOptions) -> str
 def build_final_video_stages(style: StyleOptions, ass_path: str, orig_duration: float,
                              card_idx: int, broll_idx=None, cta_idx=None,
                              punch_moments=None, loop_idx=None,
-                             shot_changes=None) -> list:
+                             shot_changes=None, emoji_cues=None, emoji_idxs=None,
+                             caption_margin_v: int = None) -> list:
     """Tahapan video untuk pass terakhir, sebagai daftar string bernama.
 
     URUTAN DISENGAJA dan penting:
@@ -200,6 +201,9 @@ def build_final_video_stages(style: StyleOptions, ass_path: str, orig_duration: 
       broll -> ditumpuk full-bleed selama t < hook_duration
       ass   -> caption dibakar DI ATAS b-roll (persis video referensi: caption
                tetap berjalan di atas footage opening)
+      emoji -> emoji berwarna di atas caption, tapi DI BAWAH kartu hook. Cue-nya
+               toh selalu jatuh setelah hook_duration, jadi keduanya tidak pernah
+               tampil bersamaan - urutan ini cuma jaring pengaman.
       card  -> kartu hook di atas caption
       cta   -> paling akhir supaya selalu di lapisan teratas
 
@@ -241,6 +245,15 @@ def build_final_video_stages(style: StyleOptions, ass_path: str, orig_duration: 
                      if (fd := captions_mod.available_font_dir()) else "")
                   + "[vcap]")
     cur = "vcap"
+
+    tahap_emoji = emoji_overlay.build_stages(
+        emoji_cues or [], emoji_idxs or [], style,
+        caption_margin_v if caption_margin_v is not None else style.caption_margin_v,
+        cur, "vemoji",
+    )
+    if tahap_emoji:
+        stages += tahap_emoji
+        cur = "vemoji"
 
     fade_out_at = max(0.1, hook - 0.4)
     stages.append(
@@ -309,7 +322,8 @@ def concat_parts(parts: list, out_path: str, fps: int = None):
 def _render_final_single_pass(vertical: str, ass_path: str, card_png: str,
                               cta_png, broll_file, words_local, out_path: str,
                               style: StyleOptions, highlight=None, llm_cfg=None,
-                              loop_png=None) -> str:
+                              loop_png=None, emoji_cues=None,
+                              caption_margin_v: int = None, varian: int = 0) -> str:
     """Pass render terakhir: SATU filter_complex, SATU encode.
 
     Menggantikan 4 pass lama (burn caption, closing, opening base, concat).
@@ -345,21 +359,35 @@ def _render_final_single_pass(vertical: str, ass_path: str, card_png: str,
         loop_idx = idx
         idx += 1
 
+    emoji_cues = list(emoji_cues or [])
+    emoji_inputs, emoji_idxs, idx = emoji_overlay.build_inputs(emoji_cues, style, idx)
+    inputs += emoji_inputs
+
+    # Kata kunci pilihan LLM jadi sumber BERSAMA untuk cue SFX penekanan dan
+    # punch-in, sehingga bunyi dan zoom jatuh di kata yang sama. Sudah tersedia
+    # di sini: process_highlight mengisinya ke highlight sebelum memanggil fungsi ini.
+    kata_kunci = list(getattr(highlight, "keywords", []) or [])
+
     # ---- audio: BGM + SFX ----
     cues = audio_design.build_sfx_cues(style, total_duration,
-                                       float(style.hook_duration_sec), words_local)
+                                       float(style.hook_duration_sec), words_local,
+                                       keywords=kata_kunci, varian=varian)
     # resolve_bgm menangani mode pustaka maupun generate per-klip ElevenLabs
     # (termasuk cache dan fallback). pick_bgm dipanggil di dalamnya.
-    bgm_path = (audio_design.resolve_bgm(style, highlight, llm_cfg)
+    bgm_path = (audio_design.resolve_bgm(style, highlight, llm_cfg, varian=varian)
                 if style.bgm_enabled else None)
     audio_inputs, bgm_idx, sfx_idxs = audio_design.build_inputs(
         style, cues, bgm_path=bgm_path, start_idx=idx,
     )
     inputs += audio_inputs
+    if cues:
+        print("[compose] SFX di detik: "
+              + ", ".join(f"{c.at:.1f}({c.label})" for c in cues))
 
     # ---- rakit graph ----
     punch_moments = motion.pick_punch_moments(
         words_local, orig_duration, style, float(style.hook_duration_sec),
+        keywords=kata_kunci,
     )
     if punch_moments:
         print(f"[compose] punch-in di detik: "
@@ -377,7 +405,10 @@ def _render_final_single_pass(vertical: str, ass_path: str, card_png: str,
                                       card_idx, broll_idx, cta_idx,
                                       punch_moments=punch_moments,
                                       loop_idx=loop_idx,
-                                      shot_changes=shot_changes)
+                                      shot_changes=shot_changes,
+                                      emoji_cues=emoji_cues,
+                                      emoji_idxs=emoji_idxs,
+                                      caption_margin_v=caption_margin_v)
 
     speech_label = "0:a"
     if closing > 0:
@@ -445,6 +476,11 @@ POLA_ANTARA = (
     "{tag}_broll.mp4", "{tag}_broll_src.mp4",
 )
 
+# Pola yang jumlahnya tidak tetap - dicocokkan dengan glob, bukan nama persis.
+# Jumlah PNG emoji bergantung berapa cue yang benar-benar jadi (0 sampai
+# caption_emoji_max), jadi tidak bisa didaftar satu per satu di atas.
+GLOB_ANTARA = ("{tag}_emoji*.png",)
+
 UKURAN_FINAL_MINIMUM = 50_000      # byte; di bawah ini render dianggap tidak wajar
 
 
@@ -465,14 +501,23 @@ def bersihkan_file_antara(work_dir, tag: str, final_path, keep: bool = False) ->
 
     work_dir = Path(work_dir)
     n = 0
+
+    def hapus(f: Path):
+        nonlocal n
+        try:
+            f.unlink()
+            n += 1
+        except OSError as exc:
+            print(f"[compose] ({tag}) gagal hapus {f.name}: {exc}")
+
     for pola in POLA_ANTARA:
         f = work_dir / pola.format(tag=tag)
         if f.is_file():
-            try:
-                f.unlink()
-                n += 1
-            except OSError as exc:
-                print(f"[compose] ({tag}) gagal hapus {f.name}: {exc}")
+            hapus(f)
+    for pola in GLOB_ANTARA:
+        for f in sorted(work_dir.glob(pola.format(tag=tag))):
+            if f.is_file():
+                hapus(f)
     return n
 
 
@@ -584,18 +629,37 @@ def process_highlight(source_video: str, transcript, highlight, work_dir: str,
             print(f"[compose] ({tag}) still loop-back gagal ({exc}) - pakai freeze biasa")
             loop_png = None
 
-    # Kata kunci untuk diwarnai di caption. Di-cache di objek highlight supaya
-    # render ulang klip yang sama tidak memanggil LLM lagi.
+    # Kata kunci (diwarnai di caption) DAN emoji (di-overlay besar) datang dari
+    # SATU panggilan LLM - keduanya menilai hal yang sama: kata mana di klip ini
+    # yang paling berdampak. Di-cache di objek highlight supaya render ulang klip
+    # yang sama tidak memanggil LLM lagi.
     kata_kunci = list(getattr(highlight, "keywords", []) or [])
-    if style.caption_keyword_color and not kata_kunci and llm_cfg is not None:
-        from .highlight_finder import pilih_kata_kunci
-        kata_kunci = pilih_kata_kunci(transcript, highlight, llm_cfg)
+    pasangan_emoji = list(getattr(highlight, "emoji_cues", []) or [])
+    butuh_llm = (style.caption_keyword_color and not kata_kunci) or \
+                (style.caption_auto_emoji and not pasangan_emoji)
+    if butuh_llm and llm_cfg is not None:
+        from .highlight_finder import pilih_kata_kunci_dan_emoji
+        kata_baru, emoji_baru = pilih_kata_kunci_dan_emoji(
+            transcript, highlight, llm_cfg,
+            maks_emoji=int(getattr(style, "caption_emoji_max", 3)),
+        )
+        kata_kunci = kata_kunci or kata_baru
+        pasangan_emoji = pasangan_emoji or emoji_baru
         try:
             highlight.keywords = kata_kunci
+            highlight.emoji_cues = pasangan_emoji
         except Exception:                            # noqa: BLE001
             pass
         if kata_kunci:
             print(f"[compose] ({tag}) kata kunci diwarnai: {kata_kunci}")
+
+    # Kamus regex hanya jadi cadangan. Ia mengenali segelintir kata saja, jadi
+    # kalau dipakai sebagai sumber utama banyak klip tidak dapat emoji sama sekali.
+    if style.caption_auto_emoji and not pasangan_emoji:
+        pasangan_emoji = captions_mod.emoji_fallback_pairs(
+            words_local, maks=int(getattr(style, "caption_emoji_max", 3)))
+
+    margin_caption = hitung_margin_caption(str(vertical), style)
 
     _report(progress_cb, f"({tag}) generating per-word captions ...", 0.60)
     captions_mod.build_ass(
@@ -606,11 +670,26 @@ def process_highlight(source_video: str, transcript, highlight, work_dir: str,
         color_primary=utils.hex_to_ass_color(style.caption_color_primary_hex),
         color_emphasis=utils.hex_to_ass_color(style.caption_color_emphasis_hex),
         color_outline=utils.hex_to_ass_color(style.caption_outline_hex),
-        margin_v=hitung_margin_caption(str(vertical), style),
+        margin_v=margin_caption,
         auto_emoji=style.caption_auto_emoji,
         keywords=kata_kunci,
         color_keyword=utils.hex_to_ass_color(style.caption_keyword_hex),
     )
+
+    # Emoji berwarna: dirender jadi PNG di sini (butuh work_dir & tag), lalu
+    # di-overlay di pass render terakhir. Gagal apa pun -> daftar kosong, dan
+    # render berjalan tanpa emoji.
+    emoji_siap = []
+    if style.caption_auto_emoji and pasangan_emoji:
+        try:
+            durasi_klip = utils.ffprobe_info(str(vertical))["duration"]
+            emoji_siap = emoji_overlay.siapkan(
+                emoji_overlay.build_cues(words_local, pasangan_emoji, style,
+                                         float(style.hook_duration_sec), durasi_klip),
+                work_dir, tag, style,
+            )
+        except Exception as exc:                     # noqa: BLE001
+            print(f"[compose] ({tag}) emoji dilewati: {type(exc).__name__}: {exc}")
 
     if not style.debug_single_pass or style.opening_mode == "prepend":
         # Jalur lama per-langkah: lebih banyak encode, tapi tiap tahap menghasilkan
@@ -633,6 +712,7 @@ def process_highlight(source_video: str, transcript, highlight, work_dir: str,
             broll_file=broll_file, words_local=words_local,
             out_path=str(final_out), style=style,
             highlight=highlight, llm_cfg=llm_cfg, loop_png=loop_png,
+            emoji_cues=emoji_siap, caption_margin_v=margin_caption, varian=index,
         )
 
     dihapus = bersihkan_file_antara(work_dir, tag, final_out, keep=keep_intermediates)

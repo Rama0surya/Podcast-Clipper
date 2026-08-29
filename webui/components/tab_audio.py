@@ -88,6 +88,12 @@ def _mix(style):
                     "Music level (dB)", -40.0, -6.0, key="aud_bgm_gain", step=1.0))
                 style.bgm_duck_enabled = st.toggle(
                     "Duck the music under speech", value=style.bgm_duck_enabled)
+                style.bgm_per_mood = st.checkbox(
+                    "Pick music by mood", value=style.bgm_per_mood,
+                    help="Looks in assets/music/<mood>/ (tenang, hangat, tegang, "
+                         "gelap, netral) and gives each clip a different track. "
+                         "With a flat assets/music/ folder every clip gets the "
+                         "same one.")
 
         with kanan:
             state_mod.bind("aud_sfx_on", bool(style.sfx_enabled))
@@ -104,16 +110,29 @@ def _mix(style):
                 style.sfx_on_transition = st.checkbox("Whoosh on the transition",
                                                       value=style.sfx_on_transition)
                 style.sfx_on_emphasis = st.checkbox(
-                    "Ding on emphasised words", value=style.sfx_on_emphasis,
-                    help="Turns noisy quickly - keep the count low.")
+                    "Ding on key words", value=style.sfx_on_emphasis,
+                    help="ON by default. Without it the only sound effects land in "
+                         "the first 4 seconds and the rest of the clip is silent. "
+                         "Cues follow the key words the AI picked, so they land on "
+                         "the same words as the punch-in.")
                 c1, c2 = st.columns(2)
                 with c1:
-                    style.sfx_max_cues = st.number_input("Max cues", 1, 12,
+                    style.sfx_max_cues = st.number_input("Max cues", 1, 20,
                                                          int(style.sfx_max_cues))
                 with c2:
                     state_mod.bind("aud_sfx_gain", float(style.sfx_gain_db))
                     style.sfx_gain_db = state_mod.commit("aud_sfx_gain", st.slider(
                         "SFX level (dB)", -24.0, 0.0, key="aud_sfx_gain", step=1.0))
+                c1, c2 = st.columns(2)
+                with c1:
+                    style.sfx_min_gap_sec = st.slider(
+                        "Min gap between cues (s)", 1.0, 8.0,
+                        float(style.sfx_min_gap_sec), step=0.5)
+                with c2:
+                    style.sfx_variasi = st.checkbox(
+                        "Vary the SFX per clip", value=style.sfx_variasi,
+                        help="Rotates through the variants in assets/sfx/ so three "
+                             "clips in a batch do not sound identical.")
 
 
 # --------------------------------------------------------------------------- #

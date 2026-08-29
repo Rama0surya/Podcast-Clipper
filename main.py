@@ -141,38 +141,24 @@ def parse_args():
     p.add_argument("--cookiefile", default=None,
                    help="file cookies.txt browser untuk yt-dlp. Tanpa ini YouTube "
                         "sering cuma memberi 360p. Default: env YOUTUBE_COOKIEFILE")
+    p.add_argument("--abort-on-low-res", action="store_true",
+                   help="berhenti (bukan sekadar memperingatkan) kalau sumber di bawah "
+                        "--min-source-height. Mencegah render buram terlanjur jadi")
+    p.add_argument("--min-source-height", type=int, default=None,
+                   help="tinggi minimum sumber yang dianggap layak (default 720)")
+    p.add_argument("--no-refine-boundaries", action="store_true",
+                   help="matikan pass LLM yang memperbaiki titik potong tiap klip")
+    p.add_argument("--no-rewrite-hook", action="store_true",
+                   help="pakai hook dari tahap scan, jangan ditulis ulang")
     return p.parse_args()
 
 
-def main():
-    args = parse_args()
-    utils.check_binaries()
+def _bangun_style(args) -> StyleOptions:
+    """Susun StyleOptions dari argumen CLI.
 
-    if args.youtube_url:
-        print("=" * 60)
-        print("STEP 0/3 - Download video dari YouTube")
-        print("=" * 60)
-        input_path = Path(downloader.download_youtube(
-            args.youtube_url, str(config.TEMP_DIR),
-            progress_cb=lambda msg, frac: print(f"[download] {msg}"),
-            cookiefile=args.cookiefile or config.YOUTUBE_COOKIEFILE or None,
-        ))
-        print(f"[main] video terdownload -> {input_path}")
-        judul_sumber = downloader.JUDUL_TERAKHIR or input_path.stem
-    else:
-        input_path = Path(args.input)
-        judul_sumber = input_path.stem
-        if not input_path.exists():
-            raise SystemExit(f"File input tidak ditemukan: {input_path}")
-
-    # Tiap sumber podcast dapat subfoldernya sendiri, dinamai judul aslinya.
-    # Tanpa ini, hasil dari beberapa podcast bercampur di satu folder dan sulit
-    # dilacak mana milik mana.
-    out_dir = utils.folder_output_untuk(judul_sumber, args.out,
-                                        pakai_subfolder=not args.no_subfolder)
-    print(f"[main] folder output: {out_dir}")
-    cache_path = args.transcript_cache or str(config.TEMP_DIR / f"{input_path.stem}_transcript.json")
-
+    Dipisah jadi fungsi supaya bisa dipanggil SEBELUM download - gerbang
+    `abort_on_low_res` butuh style, sementara download terjadi di langkah 0.
+    """
     style = StyleOptions(
         reframe_mode=args.reframe,
         hook_style=args.hook_style,
@@ -236,6 +222,51 @@ def main():
         style.shot_tight_zoom = max(1.0, args.shot_tight_zoom)
     if args.no_keyword_color:
         style.caption_keyword_color = False
+    if args.abort_on_low_res:
+        style.abort_on_low_res = True
+    if args.min_source_height is not None:
+        style.min_source_height = args.min_source_height
+    if args.no_refine_boundaries:
+        style.refine_boundaries = False
+    if args.no_rewrite_hook:
+        style.rewrite_hook = False
+    return style
+
+
+def main():
+    args = parse_args()
+    utils.check_binaries()
+
+    # Style dibangun DULU: gerbang abort_on_low_res dipakai di langkah download
+    # di bawah, yang jalan sebelum apa pun yang lain.
+    style = _bangun_style(args)
+
+    if args.youtube_url:
+        print("=" * 60)
+        print("STEP 0/3 - Download video dari YouTube")
+        print("=" * 60)
+        input_path = Path(downloader.download_youtube(
+            args.youtube_url, str(config.TEMP_DIR),
+            progress_cb=lambda msg, frac: print(f"[download] {msg}"),
+            cookiefile=args.cookiefile or config.YOUTUBE_COOKIEFILE or None,
+            abort_on_low_res=style.abort_on_low_res,
+            min_height=style.min_source_height,
+        ))
+        print(f"[main] video terdownload -> {input_path}")
+        judul_sumber = downloader.JUDUL_TERAKHIR or input_path.stem
+    else:
+        input_path = Path(args.input)
+        judul_sumber = input_path.stem
+        if not input_path.exists():
+            raise SystemExit(f"File input tidak ditemukan: {input_path}")
+
+    # Tiap sumber podcast dapat subfoldernya sendiri, dinamai judul aslinya.
+    # Tanpa ini, hasil dari beberapa podcast bercampur di satu folder dan sulit
+    # dilacak mana milik mana.
+    out_dir = utils.folder_output_untuk(judul_sumber, args.out,
+                                        pakai_subfolder=not args.no_subfolder)
+    print(f"[main] folder output: {out_dir}")
+    cache_path = args.transcript_cache or str(config.TEMP_DIR / f"{input_path.stem}_transcript.json")
 
     llm_cfg = llm_client.LLMConfig(
         provider=args.llm_provider,

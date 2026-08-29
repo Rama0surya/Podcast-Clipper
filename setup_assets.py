@@ -51,6 +51,20 @@ FONT_SOURCES = [
     ("Poppins-Bold.ttf",
      "https://raw.githubusercontent.com/google/fonts/main/ofl/poppins/Poppins-Bold.ttf",
      "OFL-1.1"),
+    # Font emoji BERWARNA untuk overlay emoji (src/emoji_overlay.py).
+    #
+    # Sengaja build CBDT dari repo noto-emoji, bukan versi COLRv1 di repo
+    # google/fonts: Pillow merender CBDT dengan andal lewat embedded_color=True.
+    # Konsekuensinya font ini cuma punya SATU strike bitmap (109 px), jadi
+    # emoji_overlay memuatnya di 109 lalu me-resize hasilnya - lihat catatan
+    # di modul itu.
+    #
+    # Ukurannya ~10 MB, jauh lebih besar dari font lain di sini. Kalau kamu
+    # render di Windows, Segoe UI Emoji bawaan sistem sudah cukup dan file ini
+    # tidak wajib diunduh.
+    ("NotoColorEmoji.ttf",
+     "https://raw.githubusercontent.com/googlefonts/noto-emoji/main/fonts/NotoColorEmoji.ttf",
+     "OFL-1.1"),
 ]
 
 # Tiap entry: (nama file, daftar argumen -f lavfi input, filter, catatan)
@@ -622,12 +636,36 @@ def verify_assets() -> dict:
     models = ([f.name for f in config.MODELS_DIR.glob("*.onnx")]
               if config.MODELS_DIR.is_dir() else [])
 
+    # Font emoji BERWARNA: tanpa ini overlay emoji dilewati diam-diam, dan
+    # itu persis gejala yang bikin "emote tidak berasa" susah dilacak.
+    try:
+        from src import emoji_overlay
+        emoji_font, _ = emoji_overlay.cari_font(96)
+        emoji_ok = emoji_font is not None
+    except Exception:                                # noqa: BLE001
+        emoji_ok = False
+
+    # Musik per-mood (assets/music/<mood>/). Tanpa ini semua klip memakai satu
+    # track yang sama - lihat audio_design.pick_bgm.
+    mood_dirs = []
+    if config.MUSIC_DIR.is_dir():
+        try:
+            from src.music_gen import MOOD_PRESETS
+            mood_dirs = [d.name for d in config.MUSIC_DIR.iterdir()
+                         if d.is_dir() and d.name.lower() in MOOD_PRESETS
+                         and any(f.suffix.lower() in (".mp3", ".wav", ".m4a", ".ogg", ".flac")
+                                 for f in d.iterdir() if f.is_file())]
+        except Exception:                            # noqa: BLE001
+            mood_dirs = []
+
     return {
         "fonts": fonts, "sfx": sfx, "music": music, "luts": luts, "models": models,
         "fonts_ok": bool(fonts),
         "sfx_ok": bool(sfx),
         "music_ok": bool(music),
         "models_ok": bool(models),
+        "emoji_font_ok": emoji_ok,
+        "music_moods": sorted(mood_dirs),
         "manifest": str(MANIFEST_PATH) if MANIFEST_PATH.exists() else None,
         "hint": "" if fonts else "Jalankan `python setup_assets.py` untuk mengunduh font.",
     }

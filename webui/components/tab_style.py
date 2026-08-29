@@ -148,10 +148,21 @@ def _captions(style):
              "automatically at render time so captions never cover the chin.",
     )
     style.caption_auto_emoji = st.toggle(
-        "😀 Auto emoji on keywords", value=style.caption_auto_emoji,
-        help="Needs a color emoji font installed (Noto Color Emoji, or Segoe UI Emoji "
-             "on Windows) to look right.",
+        "😀 Colour emoji overlay", value=style.caption_auto_emoji,
+        help="Rendered as a large colour PNG over the video, not as subtitle text - "
+             "libass draws emoji in monochrome at letter size, which is why they used "
+             "to be barely noticeable. Needs a colour emoji font (Noto Color Emoji, or "
+             "Segoe UI Emoji on Windows); see Asset health in Settings.",
     )
+    if style.caption_auto_emoji:
+        c1, c2 = st.columns(2)
+        with c1:
+            style.caption_emoji_max = st.number_input(
+                "Max emoji per clip", 0, 8, int(style.caption_emoji_max))
+        with c2:
+            style.caption_emoji_size_ratio = st.slider(
+                "Emoji size", 0.06, 0.30, float(style.caption_emoji_size_ratio),
+                step=0.01, help="Fraction of the frame width.")
 
 
 def _camera_motion(style):
@@ -201,6 +212,21 @@ def _broll(style):
 # --------------------------------------------------------------------------- #
 def _advanced(style):
     with st.expander("⚙️ Advanced", expanded=False, key="adv_style"):
+        st.markdown("##### Moment and hook refinement")
+        st.caption("Punctuation rules alone stop at the FIRST full stop after the "
+                   "cut, but one idea often runs two or three sentences - that is "
+                   "why clips stopped just before the punchline. These two passes "
+                   "cost one cheap AI call per clip each.")
+        style.refine_boundaries = st.checkbox(
+            "Let the AI fix each clip's in/out points", value=style.refine_boundaries,
+            help="Shows the model ~25s either side of the cut and asks where the "
+                 "moment really starts and ends.")
+        style.rewrite_hook = st.checkbox(
+            "Rewrite the hook after the cut is final", value=style.rewrite_hook,
+            help="The original hook is written while scanning an 8-minute window, "
+                 "before the clip boundaries exist. This rewrites it against the "
+                 "actual clip text and picks the strongest of three variants.")
+
         st.markdown("##### Opening hook card")
         style.hook_style = st.radio(
             "Card style", ["quote", "label"], horizontal=True,

@@ -157,10 +157,11 @@ def build_ass(
 
     for grp in groups:
         text = _teks_dengan_kata_kunci(grp, kw, warna_kunci, color_primary)
-        if auto_emoji:
-            emoji = _auto_emoji_for(text)
-            if emoji:
-                text = f"{text} {emoji}"
+        # Emoji SENGAJA tidak ditempel di sini lagi. libass merendernya monokrom
+        # dan seukuran huruf, sehingga praktis tak terbaca sebagai emoji - itu
+        # sebab keluhan "emote tidak berasa". Sekarang ditangani src/emoji_overlay.py
+        # sebagai PNG berwarna berukuran besar. Parameter auto_emoji dipertahankan
+        # demi kompatibilitas pemanggil lama, tapi tidak lagi memengaruhi ASS.
         start = grp[0].start - clip_start_offset
         end = grp[-1].end - clip_start_offset
         if end <= start:
@@ -173,8 +174,15 @@ def build_ass(
         ada_kunci = any(_normalisasi_kata(w.text) in kw for w in grp)
         style = "Caption" if ada_kunci else (
             "Emphasis" if any(_is_emphasis(w.text) for w in grp) else "Caption")
-        # efek pop-in: scale 70% -> 100% dalam 90ms, plus fade out halus di akhir
-        pop = r"{\an2\fscx72\fscy72\t(0,90,\fscx100\fscy100)\fad(0,60)}"
+        # Efek pop-in: scale 72% -> 100% dalam 90ms, plus fade out halus di akhir.
+        # Grup yang memuat kata kunci dapat pop yang MELEWATI 100% dulu (overshoot
+        # ke 105%) sebelum turun. Tanpa itu, kata kunci cuma beda warna sementara
+        # gerakannya identik dengan kata biasa - matanya tidak tertarik ke sana.
+        if ada_kunci:
+            pop = (r"{\an2\fscx58\fscy58\t(0,110,\fscx105\fscy105)"
+                   r"\t(110,200,\fscx100\fscy100)\fad(0,60)}")
+        else:
+            pop = r"{\an2\fscx72\fscy72\t(0,90,\fscx100\fscy100)\fad(0,60)}"
         lines.append(
             f"Dialogue: 0,{utils.ass_timestamp(start)},{utils.ass_timestamp(end)},"
             f"{style},,0,0,0,,{pop}{text}"
@@ -182,6 +190,26 @@ def build_ass(
 
     Path(out_ass).write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
     return out_ass
+
+
+def emoji_fallback_pairs(words, maks: int = 3) -> list:
+    """Pasangan {"kata","emoji"} dari kamus regex - cadangan kalau LLM tidak
+    memberi emoji apa pun.
+
+    Kamusnya sengaja kecil dan jelas keliru untuk topik di luar cakupannya; ini
+    memang cuma jaring pengaman. Pilihan LLM di highlight_finder jauh lebih tepat
+    sasaran karena ia membaca isi klipnya.
+    """
+    hasil, dipakai = [], set()
+    for w in words or []:
+        emo = _auto_emoji_for(w.text)
+        if not emo or emo in dipakai:
+            continue
+        dipakai.add(emo)
+        hasil.append({"kata": w.text, "emoji": emo})
+        if len(hasil) >= maks:
+            break
+    return hasil
 
 
 FONT_EXTS = (".ttf", ".otf", ".ttc")

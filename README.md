@@ -17,6 +17,10 @@ gayanya.
 - AI mencari momen paling layak jadi klip — bebas pilih provider: Anthropic,
   OpenAI, Gemini, DeepSeek, Groq, OpenRouter, Qwen, Moonshot, Ollama, atau
   endpoint OpenAI-compatible milikmu sendiri
+- **Titik potong dinilai ulang per klip** supaya setup dan punchline sama-sama
+  ikut — aturan tanda baca saja berhenti di titik pertama, padahal satu gagasan
+  sering butuh 2-3 kalimat
+- **Hook ditulis ulang** setelah batas klip final, 3 varian lalu ambil yang terkuat
 - Opsi khusus Gemini: kirim link YouTube langsung, modelnya **menonton** videonya
 
 **Hasil video**
@@ -24,10 +28,15 @@ gayanya.
 - **Video mengisi ~54% layar**, bukan 32% — band video di-zoom dan posisinya
   mengikuti wajah pembicara
 - Caption per-kata animasi pop-in, **kata kunci beda warna** di tengah kalimat
+- **Emoji berwarna berukuran besar** di-overlay pada kata kunci (bukan glif
+  monokrom seukuran huruf seperti sebelumnya)
 - Gerak kamera: punch-in di kata penting + pergantian shot lebar ↔ ketat
+- **Punch-in dan sound effect jatuh di kata yang sama** — keduanya mengikuti kata
+  kunci pilihan AI, jadi terbaca sebagai keputusan editing, bukan efek acak
 - Color grading (5 preset), opening hook card, closing loop-back + CTA
 - B-roll pembuka otomatis dari Pexels / YouTube / folder lokal
-- Musik latar dengan *ducking* otomatis, sound effect di titik penting
+- Musik latar **dipilih per mood** dari `assets/music/<mood>/`, dengan *ducking*
+  otomatis dan sound effect di titik penting
 - Loudness −14 LUFS (standar sosmed), encode NVENC kalau ada GPU NVIDIA
 
 **Kontrol manusia**
@@ -119,8 +128,18 @@ Semua opsi: `python main.py --help`
   di program ini ada supaya footage menyatu dengan gaya video — **bukan** untuk
   menghindari klaim hak cipta, dan memang tidak bisa. Untuk monetisasi, pakai
   **Pexels** (default) atau folder lokalmu sendiri.
-- **Musik tidak diunduh otomatis.** Taruh sendiri di `assets/music/` — syarat
-  lisensi musik "bebas royalti" berbeda-beda, jadi pilihannya ada di tanganmu.
+- **Musik tidak diunduh otomatis.** Taruh sendiri di `assets/music/<mood>/`
+  (`tenang`, `hangat`, `tegang`, `gelap`, `netral`) — syarat lisensi musik "bebas
+  royalti" berbeda-beda, jadi pilihannya ada di tanganmu. **Kalau semua file
+  ditaruh datar tanpa subfolder mood, setiap klip akan memakai lagu yang sama
+  persis.** Panel *Asset health* di tab Settings akan memberi tahu kalau itu
+  terjadi. Lihat `assets/music/README.txt`.
+- **Emoji butuh font emoji berwarna.** `python setup_assets.py` mengunduh Noto
+  Color Emoji (~10 MB); di Windows, Segoe UI Emoji bawaan sistem sudah cukup.
+  Tanpa itu emoji dilewati diam-diam.
+- **Punya GPU NVIDIA?** Isi `.env` dengan `WHISPER_MODEL_SIZE=large-v3`,
+  `WHISPER_DEVICE=cuda`, `WHISPER_COMPUTE_TYPE=float16`. Akurasi transkrip
+  menentukan kualitas pemilihan momen dan teks caption, bukan cuma kecepatan.
 - **API key disimpan di `.env`** dan `custom_providers.json` sebagai teks biasa.
   Keduanya sudah masuk `.gitignore`; jangan pindahkan ke folder yang dibagikan.
 - **Semua fitur aktif secara default kecuali closing/CTA**, jadi render paling

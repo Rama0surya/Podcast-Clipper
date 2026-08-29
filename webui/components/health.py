@@ -96,9 +96,14 @@ def render_asset_panel():
         st.error(a["error"])
         return
 
+    moods = a.get("music_moods", []) or []
     baris = [
         ("Fonts", a.get("fonts_ok"), len(a.get("fonts", [])),
          "falling back to a system font"),
+        # Tanpa font emoji BERWARNA, overlay emoji dilewati diam-diam. Ditampilkan
+        # di sini supaya penyebabnya kelihatan, bukan ditebak dari hasil render.
+        ("Colour emoji font", a.get("emoji_font_ok"), 1,
+         "emoji overlay off - install a colour emoji font"),
         ("Sound effects", a.get("sfx_ok"), len(a.get("sfx", [])), "sound effects off"),
         ("Music", a.get("music_ok"), len(a.get("music", [])), "background music off"),
         ("Face detection model", a.get("models_ok"), len(a.get("models", [])),
@@ -110,6 +115,18 @@ def render_asset_panel():
         teks = f"{nama}: {jumlah}" if ok else f"{nama}: {kalau_kosong}"
         pills.append(f'<span class="pc-pill {kelas}">{"✅" if ok else "⚠️"} {teks}</span>')
     st.markdown("".join(pills), unsafe_allow_html=True)
+
+    # Pustaka musik yang datar berarti SETIAP klip memakai track yang sama.
+    # Ini yang paling sering bikin hasil terdengar berulang, dan perbaikannya
+    # cuma memindahkan file ke subfolder - jadi layak disebut eksplisit.
+    if a.get("music_ok"):
+        if moods:
+            st.caption(f"Music sorted by mood: {', '.join(moods)} — clips in one "
+                       f"batch will get different tracks.")
+        else:
+            st.caption("⚠️ All music sits directly in `assets/music/`, so **every clip "
+                       "gets the same track**. Sort files into `assets/music/<mood>/` "
+                       "(tenang, hangat, tegang, gelap, netral) to vary them.")
 
     if not all(r[1] for r in baris):
         st.caption("Fill in the missing pieces with:")

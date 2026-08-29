@@ -32,6 +32,11 @@ CANDIDATES_PER_WINDOW = 2
 # 2000 terlalu mepet untuk sebagian model dan menghasilkan balasan KOSONG.
 SCAN_MAX_TOKENS = 6000
 FINALIZE_MAX_TOKENS = 8000
+# Dua pass penyempurnaan di bawah ini hanya mengembalikan objek/array kecil,
+# tapi budget-nya tetap dibuat lega: model modern membakar 'thinking token'
+# sebelum menulis, dan balasan KOSONG adalah gejala budget terlalu mepet.
+REFINE_MAX_TOKENS = 3000
+HOOK_MAX_TOKENS = 3000
 
 MIN_CLIP_SEC = 25.0              # dinaikkan dari 15 di v8: klip 20 detik sering
                                  # terasa fragmen, bukan momen utuh
@@ -49,9 +54,13 @@ class Highlight:
     virality_score: int
     suggested_hashtags: List[str] = field(default_factory=list)
     suggested_caption: str = ""
-    # Kata yang diwarnai berbeda di caption. Diisi LLM lewat pilih_kata_kunci(),
-    # di-cache di sini supaya render ulang tidak memanggil API lagi.
+    # Kata yang diwarnai berbeda di caption. Diisi LLM lewat
+    # pilih_kata_kunci_dan_emoji(), di-cache di sini supaya render ulang tidak
+    # memanggil API lagi.
     keywords: List[str] = field(default_factory=list)
+    # Emoji besar yang di-overlay: [{"kata": str, "emoji": str}, ...]. Berasal dari
+    # panggilan LLM yang SAMA dengan keywords, jadi mengisinya tidak menambah biaya.
+    emoji_cues: List[dict] = field(default_factory=list)
 
     # Saran ASLI dari AI. start/end boleh diedit manual di Web UI; dua field ini
     # tidak pernah ikut berubah, sehingga tombol "Reset to AI" selalu punya titik
@@ -120,6 +129,21 @@ def _parse_json_array(text: str) -> list:
         return json.loads(text)
     except json.JSONDecodeError:
         match = re.search(r"\[.*\]", text, re.DOTALL)
+        if match:
+            return json.loads(match.group(0))
+        raise
+
+
+def _parse_json_object(text: str) -> dict:
+    """Versi objek dari _parse_json_array - dipakai pass refine yang mengembalikan
+    satu objek, bukan array."""
+    text = (text or "").strip()
+    text = re.sub(r"^```(json)?", "", text).strip()
+    text = re.sub(r"```$", "", text).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", text, re.DOTALL)
         if match:
             return json.loads(match.group(0))
         raise
@@ -351,7 +375,8 @@ def merge_overlapping(items: list, max_duration: float = MAX_CLIP_SEC,
 
 
 def highlights_dari_items(transcript: Transcript, items: list, num_clips: int = 3,
-                          min_score: int = 0, style=None) -> List[Highlight]:
+                          min_score: int = 0, style=None,
+                          llm_cfg=None, progress_cb=None) -> List[Highlight]:
     """Ubah daftar dict (mis. hasil mode Gemini-video) jadi objek Highlight.
 
     Melewati jalur pembersihan yang SAMA dengan hasil transkrip: merge yang
@@ -383,46 +408,300 @@ def highlights_dari_items(transcript: Transcript, items: list, num_clips: int = 
             suggested_hashtags=it.get("suggested_hashtags", []) or [],
             suggested_caption=it.get("suggested_caption", ""),
         ))
-    return hasil[:num_clips]
+
+    # Penyempurnaan yang SAMA dengan jalur transkrip. Mode Gemini-video justru
+    # paling butuh ini: timestamp-nya berasal dari model yang menonton video,
+    # bukan dari transkrip, jadi batasnya paling sering meleset beberapa detik.
+    hasil = hasil[:num_clips]
+    return sempurnakan_highlights(transcript, hasil, style, llm_cfg, progress_cb)
 
 
 KEYWORD_SYSTEM = """Kamu editor caption video pendek.
 
-Dari transkrip potongan klip berikut, pilih maksimal {n} KATA yang paling berdampak -
-kata yang kalau diberi warna berbeda akan langsung menarik mata penonton.
+Dari transkrip potongan klip berikut, kerjakan DUA hal sekaligus.
 
-Aturan:
-- Balas HANYA array JSON berisi string, tanpa penjelasan, tanpa markdown fence.
-- Pilih KATA TUNGGAL yang benar-benar muncul di transkrip, persis ejaannya.
-- Utamakan kata bermuatan: angka, nominal, kata ekstrem, kata kunci topik.
-- Hindari kata sambung dan kata umum (yang, dan, itu, ini, adalah).
+(1) KATA KUNCI - maksimal {n} kata yang paling berdampak, yang kalau diberi warna
+    berbeda akan langsung menarik mata penonton.
+    - Pilih KATA TUNGGAL yang benar-benar muncul di transkrip, persis ejaannya.
+    - Utamakan kata bermuatan: angka, nominal, kata ekstrem, kata kunci topik.
+    - Hindari kata sambung dan kata umum (yang, dan, itu, ini, adalah).
 
-Contoh keluaran: ["terbesar", "gagal", "17.500"]
+(2) EMOJI - maksimal {e} penanda emoji, tiap satu menempel pada SATU kata di
+    transkrip. Emoji ini akan muncul BESAR di layar, bukan sekadar ikon kecil di
+    ujung caption, jadi pilih yang benar-benar memperkuat maksud kalimatnya.
+    - "kata" harus muncul persis di transkrip.
+    - Satu emoji per kata, emoji standar Unicode, tanpa variasi kulit.
+    - Sebarkan di sepanjang klip - jangan menumpuk di kalimat yang sama.
+    - Kalau tidak ada momen yang benar-benar cocok, kembalikan array kosong.
+      Emoji yang dipaksakan lebih merusak daripada tidak ada emoji.
+
+Balas HANYA satu objek JSON, tanpa penjelasan, tanpa markdown fence:
+{{"kata_kunci": ["<kata>"], "emoji": [{{"kata": "<kata>", "emoji": "<1 emoji>"}}]}}
+
+Contoh: {{"kata_kunci": ["terbesar", "gagal", "17.500"],
+ "emoji": [{{"kata": "17.500", "emoji": "\U0001F4B0"}}, {{"kata": "gagal", "emoji": "\U0001F631"}}]}}
 """
+
+
+def pilih_kata_kunci_dan_emoji(transcript: Transcript, highlight, llm_cfg=None,
+                               maks: int = 3, maks_emoji: int = 3):
+    """Kata yang diwarnai di caption DAN emoji besar yang di-overlay.
+
+    Keduanya digabung dalam SATU panggilan karena sumber penilaiannya sama: kata
+    mana di klip ini yang paling berdampak. Memisahnya jadi dua panggilan cuma
+    menggandakan biaya tanpa menambah kualitas - dan di free tier, kuota panggilan
+    justru sumber daya yang paling terbatas.
+
+    Return (kata_kunci, pasangan_emoji) dengan pasangan_emoji berbentuk
+    [{"kata": str, "emoji": str}, ...]. Gagal apa pun -> ([], []), dan pemanggil
+    jatuh ke perilaku regex lama.
+    """
+    if llm_cfg is None:
+        return [], []
+    try:
+        teks = transcript.text_between(highlight.start, highlight.end)
+        if not teks.strip():
+            return [], []
+        raw = llm_client.chat(KEYWORD_SYSTEM.format(n=maks, e=maks_emoji),
+                              teks[:4000], llm_cfg, max_tokens=2000)
+        data = _parse_json_object(raw)
+    except Exception as exc:                          # noqa: BLE001
+        print(f"[highlight_finder] pilih kata kunci gagal ({type(exc).__name__}) - "
+              f"pakai penekanan regex biasa")
+        return [], []
+
+    kata = [str(k).strip() for k in (data.get("kata_kunci") or []) if str(k).strip()]
+
+    pasangan = []
+    for it in (data.get("emoji") or []):
+        if not isinstance(it, dict):
+            continue
+        k = str(it.get("kata", "") or "").strip()
+        e = str(it.get("emoji", "") or "").strip()
+        # Model kadang mengembalikan deskripsi ("api") alih-alih karakter emoji.
+        # Saring di sini, bukan nanti saat Pillow gagal merender sesuatu yang
+        # bukan emoji dan overlay-nya hilang diam-diam.
+        if k and e and not e.isascii():
+            pasangan.append({"kata": k, "emoji": e})
+
+    return kata[:maks], pasangan[:maks_emoji]
 
 
 def pilih_kata_kunci(transcript: Transcript, highlight, llm_cfg=None,
                      maks: int = 3) -> list:
-    """Kata yang layak diwarnai berbeda di caption.
+    """Kompatibilitas lama - hanya kata kuncinya."""
+    kata, _ = pilih_kata_kunci_dan_emoji(transcript, highlight, llm_cfg, maks)
+    return kata
 
-    Regex `_is_emphasis` yang ada hanya mengenali angka dan segelintir kata, jadi
-    warnanya sering tidak tepat sasaran. LLM jauh lebih baik memilihnya - tapi
-    kalau gagal, fallback-nya tetap perilaku lama, tidak ada yang rusak.
+
+REFINE_SYSTEM = """Kamu editor senior yang menentukan TITIK POTONG sebuah klip pendek.
+
+Kamu diberi transkrip ber-timestamp. Bagian yang sedang dipertimbangkan ditandai
+dengan >>> di awal barisnya. Bagian sebelum dan sesudahnya adalah KONTEKS - kamu
+boleh memakainya untuk melebarkan potongan.
+
+Tugasmu: tentukan detik MULAI dan SELESAI terbaik untuk klip ini.
+
+Kriteria, urut dari yang paling penting:
+1. SETUP IKUT MASUK. Kalau momen ini jawaban dari sebuah pertanyaan, atau butuh
+   satu kalimat pengantar supaya masuk akal, mulai dari situ. Klip yang mulai di
+   tengah jawaban terasa menggantung.
+2. PUNCHLINE TUNTAS. Jangan berhenti sebelum gagasannya selesai. Titik bukan
+   akhir gagasan - satu argumen sering butuh 2-3 kalimat. Kalau kalimat setelah
+   batas masih bagian dari gagasan yang sama, IKUTKAN.
+3. JANGAN memasukkan basa-basi, pengulangan, atau topik lain yang tidak nyambung.
+   Melebarkan potongan hanya boleh kalau benar-benar menambah makna.
+4. Durasi hasil harus antara {min_sec:.0f} dan {max_sec:.0f} detik.
+
+Balas HANYA satu objek JSON, tanpa penjelasan, tanpa markdown fence:
+{{"start": <detik, angka>, "end": <detik, angka>, "alasan": "<1 kalimat singkat>"}}
+"""
+
+
+def _format_konteks_refine(transcript: Transcript, ctx_start: float, ctx_end: float,
+                           kand_start: float, kand_end: float) -> str:
+    """Transkrip konteks dengan kandidat saat ini ditandai >>>.
+
+    Penanda ini yang membuat model tahu mana yang sedang dinilai dan mana yang
+    boleh dipakai untuk melebarkan - tanpa itu ia cenderung mengembalikan seluruh
+    rentang konteks.
     """
+    baris = []
+    for w in transcript.words_between(ctx_start, ctx_end):
+        tanda = ">>>" if kand_start <= w.start <= kand_end else "   "
+        baris.append(f"{tanda} [{w.start:.2f}] {w.text}")
+    return "\n".join(baris)
+
+
+def refine_batas_klip(transcript: Transcript, start: float, end: float,
+                      style=None, llm_cfg=None, konteks_sec: float = 25.0):
+    """Perbaiki titik potong klip dengan sekali panggilan LLM per klip.
+
+    KENAPA INI ADA. `_extend_to_sentence_end` berhenti di TANDA BACA PERTAMA dalam
+    jendela lookahead. Titik bukan akhir gagasan: satu argumen sering butuh dua
+    sampai tiga kalimat, jadi klip tetap terpotong tepat sebelum punchline-nya.
+    Menaikkan `sentence_lookahead_sec` tidak menyelesaikannya - itu cuma membuat
+    semua klip melar, termasuk yang batasnya sudah benar. Yang dibutuhkan adalah
+    penilaian semantik: apakah gagasannya sudah tuntas?
+
+    Modelnya cuma melihat sekitar 50 detik transkrip, jadi ini panggilan murah -
+    beda jauh dengan tahap scan yang harus mencerna window 8 menit.
+
+    SELALU fail-soft: kegagalan apa pun mengembalikan (start, end) apa adanya.
+    """
+    if llm_cfg is None or not transcript.words:
+        return start, end
+
+    batas_bawah = transcript.words[0].start
+    batas_atas = transcript.words[-1].end
+    ctx_start = max(batas_bawah, start - konteks_sec)
+    ctx_end = min(batas_atas, end + konteks_sec)
+
+    min_sec = float(getattr(style, "refine_min_sec", MIN_CLIP_SEC))
+    max_sec = float(getattr(style, "refine_max_sec", MAX_CLIP_SEC))
+
+    try:
+        konteks = _format_konteks_refine(transcript, ctx_start, ctx_end, start, end)
+        if not konteks.strip():
+            return start, end
+
+        raw = llm_client.chat(
+            REFINE_SYSTEM.format(min_sec=min_sec, max_sec=max_sec),
+            konteks[:12000], llm_cfg, max_tokens=REFINE_MAX_TOKENS,
+        )
+        data = _parse_json_object(raw)
+        s_baru = float(data["start"])
+        e_baru = float(data["end"])
+    except Exception as exc:                          # noqa: BLE001
+        print(f"[highlight_finder] refine batas gagal ({type(exc).__name__}) - "
+              f"pakai batas hasil aturan")
+        return start, end
+
+    if e_baru <= s_baru:
+        return start, end
+
+    # Model tidak boleh menyeret klip keluar dari konteks yang ia lihat. Kalau
+    # itu terjadi, angkanya halusinasi - bukan penilaian.
+    if s_baru < ctx_start - 1.0 or e_baru > ctx_end + 1.0:
+        print(f"[highlight_finder] refine mengembalikan {s_baru:.1f}-{e_baru:.1f}s "
+              f"di luar konteks {ctx_start:.1f}-{ctx_end:.1f}s - diabaikan")
+        return start, end
+
+    s_baru, e_baru = _snap_to_words(transcript, s_baru, e_baru,
+                                    min_duration=min_sec, max_duration=max_sec)
+
+    if abs(s_baru - start) > 0.05 or abs(e_baru - end) > 0.05:
+        print(f"[highlight_finder] batas diperbaiki: {start:.1f}-{end:.1f}s "
+              f"-> {s_baru:.1f}-{e_baru:.1f}s "
+              f"({e_baru - s_baru:.0f} dtk, dari {end - start:.0f} dtk)")
+    return s_baru, e_baru
+
+
+HOOK_SYSTEM = """Kamu penulis hook untuk video pendek Bahasa Indonesia.
+
+Dari transkrip klip berikut, tulis 3 KALIMAT HOOK yang akan ditaruh sebagai teks
+besar di 4 detik pertama video. Tugas hook: bikin penonton BERHENTI scroll.
+
+Aturan:
+- Bahasa Indonesia sehari-hari, bukan bahasa formal atau bahasa berita.
+- Maksimal 12 kata per hook. Lebih pendek lebih baik.
+- Ambil dari isi klip yang SEBENARNYA - jangan menjanjikan sesuatu yang tidak
+  dibahas. Hook yang bohong bikin penonton langsung skip dan itu menghukum
+  jangkauan video berikutnya.
+- Pilih sudut yang paling kuat: angka mengejutkan, klaim kontroversial,
+  pertanyaan yang bikin penasaran, atau kalimat paling ekstrem dari pembicara.
+- Hindari klise: "kamu nggak akan percaya", "ini yang terjadi", "simak sampai habis".
+- Boleh huruf kapital untuk 1-2 kata paling penting.
+
+Beri skor 1-10 untuk tiap hook: seberapa besar kemungkinan orang berhenti scroll.
+
+Balas HANYA array JSON, tanpa penjelasan, tanpa markdown fence:
+[{{"hook": "<kalimatnya>", "skor": <1-10>}}]
+"""
+
+
+def tulis_hook(transcript: Transcript, highlight, llm_cfg=None) -> str:
+    """Tulis ulang hook_caption setelah batas klip final.
+
+    KENAPA INI ADA. `hook_caption` bawaan ditulis di tahap scan, saat model sedang
+    membaca window 8 menit dan batas klip belum ditentukan. Jadi hook itu sering
+    menggambarkan sesuatu yang ujungnya tidak masuk ke klip final. Di sini model
+    melihat PERSIS teks yang akan didengar penonton, lalu diminta beberapa varian
+    supaya ada yang bisa dipilih - bukan sekali tembak.
+
+    Return string hook. Kalau gagal, kembalikan hook lama - tidak ada yang rusak.
+    """
+    lama = getattr(highlight, "hook_caption", "") or ""
     if llm_cfg is None:
-        return []
+        return lama
+
     try:
         teks = transcript.text_between(highlight.start, highlight.end)
         if not teks.strip():
-            return []
-        raw = llm_client.chat(KEYWORD_SYSTEM.format(n=maks), teks[:4000],
-                              llm_cfg, max_tokens=2000)
-        got = _parse_json_array(raw)
-        return [str(k).strip() for k in got if str(k).strip()][:maks]
+            return lama
+
+        raw = llm_client.chat(HOOK_SYSTEM, teks[:6000], llm_cfg,
+                              max_tokens=HOOK_MAX_TOKENS)
+        kandidat = _parse_json_array(raw)
     except Exception as exc:                          # noqa: BLE001
-        print(f"[highlight_finder] pilih kata kunci gagal ({type(exc).__name__}) - "
-              f"pakai penekanan regex biasa")
-        return []
+        print(f"[highlight_finder] tulis hook gagal ({type(exc).__name__}) - "
+              f"pakai hook dari tahap scan")
+        return lama
+
+    terbaik, skor_terbaik = "", -1
+    for k in kandidat:
+        if not isinstance(k, dict):
+            continue
+        teks_hook = str(k.get("hook", "") or "").strip().strip('"')
+        if not teks_hook:
+            continue
+        try:
+            skor = int(k.get("skor", 0) or 0)
+        except (TypeError, ValueError):
+            skor = 0
+        if skor > skor_terbaik:
+            terbaik, skor_terbaik = teks_hook, skor
+
+    if not terbaik:
+        return lama
+    if terbaik != lama:
+        print(f"[highlight_finder] hook (skor {skor_terbaik}): {terbaik!r} "
+              f"| sebelumnya: {lama!r}")
+    return terbaik
+
+
+def sempurnakan_highlights(transcript: Transcript, highlights: list, style=None,
+                           llm_cfg=None, progress_cb=None) -> list:
+    """Terapkan refine batas + tulis ulang hook ke daftar Highlight.
+
+    Ditaruh di satu tempat supaya jalur transkrip DAN jalur Gemini-video melewati
+    penyempurnaan yang sama persis - sama seperti alasan `finalize_batas_klip`
+    dipakai bersama. Kegagalan per-klip tidak menjatuhkan klip lain.
+    """
+    if llm_cfg is None or not highlights:
+        return highlights
+
+    refine = bool(getattr(style, "refine_boundaries", True))
+    tulis = bool(getattr(style, "rewrite_hook", True))
+    if not refine and not tulis:
+        return highlights
+
+    total = len(highlights)
+    for i, h in enumerate(highlights, 1):
+        if progress_cb:
+            progress_cb(f"refining clip {i}/{total} ...", i / max(1, total))
+        try:
+            if refine:
+                s, e = refine_batas_klip(transcript, h.start, h.end, style, llm_cfg)
+                # ai_start/ai_end sengaja TIDAK diubah: tombol "Reset to AI" di Web
+                # UI harus tetap mengembalikan ke saran asli, bukan ke hasil refine.
+                h.start, h.end = s, e
+            if tulis:
+                h.hook_caption = tulis_hook(transcript, h, llm_cfg)
+        except Exception as exc:                      # noqa: BLE001
+            print(f"[highlight_finder] penyempurnaan klip {i} dilewati "
+                  f"({type(exc).__name__}: {exc})")
+    return highlights
 
 
 def find_highlights(transcript: Transcript, num_clips: int = 3, min_score: int = 0,
@@ -580,6 +859,14 @@ def find_highlights(transcript: Transcript, num_clips: int = 3, min_score: int =
             suggested_hashtags=it.get("suggested_hashtags", []),
             suggested_caption=it.get("suggested_caption", ""),
         ))
+    # Penyempurnaan dijalankan SETELAH pemotongan ke num_clips - memanggil LLM
+    # untuk klip yang toh akan dibuang cuma membakar kuota gratis.
+    highlights = highlights[:num_clips]
+    highlights = sempurnakan_highlights(
+        transcript, highlights, style, llm_cfg,
+        progress_cb=(lambda m, f: progress_cb(m, 0.9 + 0.1 * f)) if progress_cb else None,
+    )
+
     if progress_cb:
         progress_cb("done", 1.0)
-    return highlights[:num_clips]
+    return highlights

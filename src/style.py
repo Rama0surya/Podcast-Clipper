@@ -30,7 +30,22 @@ class StyleOptions:
     # "gemini_video" : kirim LINK YouTube ke Gemini, model MENONTON videonya.
     #                  Khusus Gemini - endpoint OpenAI-compat menolak input video.
     highlight_source: str = "transcript"
-    gemini_video_model: str = "gemini-flash-latest"
+    # Kosong = pakai model bawaan yang benar-benar tersedia di key kamu, ditanya
+    # langsung ke endpoint /models (lihat gemini_video.model_default). Daftar
+    # model yang ditulis mati di kode selalu jadi basi.
+    gemini_video_model: str = ""
+
+    # ---- penyempurnaan momen & hook (src/highlight_finder.py) ----
+    # Aturan tanda baca saja tidak cukup: _extend_to_sentence_end berhenti di
+    # TITIK PERTAMA, padahal satu gagasan sering butuh 2-3 kalimat - itu penyebab
+    # klip berhenti tepat sebelum punchline. Dua pass di bawah ini menilai secara
+    # semantik, satu panggilan LLM murah per klip.
+    refine_boundaries: bool = True
+    refine_min_sec: float = 25.0
+    refine_max_sec: float = 90.0
+    # hook_caption bawaan ditulis saat scan window 8 menit, sebelum batas klip
+    # final. Ditulis ulang di sini dengan teks klip yang sebenarnya.
+    rewrite_hook: bool = True
 
     # ---- batas potongan klip ----
     # Keluhan nyata: klip berhenti di tengah kalimat. Transkrip Whisper membawa
@@ -74,7 +89,13 @@ class StyleOptions:
     caption_color_emphasis_hex: str = "#FFE500"
     caption_outline_hex: str = "#000000"
     caption_margin_v: int = config.CAPTION_MARGIN_V
+    # Emoji dulu ditempel ke teks ASS, dan libass merendernya MONOKROM - itu
+    # sebabnya emoji terasa tidak berdampak. Sekarang dirender Pillow jadi PNG
+    # berwarna lalu di-overlay, jalur yang sama dengan hook card.
     caption_auto_emoji: bool = True
+    caption_emoji_size_ratio: float = 0.16   # relatif terhadap lebar frame
+    caption_emoji_max: int = 3               # per klip; lebih dari ini jadi ramai
+    caption_emoji_hold_sec: float = 1.4
     # Caption yang menimpa mulut pembicara adalah penanda khas editing otomatis.
     # Posisinya dihitung dari deteksi wajah, dengan margin manual sebagai fallback.
     # Warnai 2-3 kata paling berdampak di dalam frasa (gaya klip referensi).
@@ -123,17 +144,34 @@ class StyleOptions:
     # BGM tidak pernah "nonaktif". Musik pilihanmu tetap selalu menang.
     bgm_fallback_procedural: bool = True
     bgm_mood: str = "auto"          # auto | tenang | hangat | tegang | gelap | netral
+    # pick_bgm dulu SELALU mengembalikan file pertama di assets/music/, jadi semua
+    # klip dapat lagu yang sama persis. Sekarang: pilih dari assets/music/<mood>/
+    # sesuai mood pilihan LLM, dan hindari track yang sudah dipakai klip lain
+    # dalam batch yang sama.
+    bgm_per_mood: bool = True
+    bgm_hindari_ulang: bool = True
 
     # ---- sound effect ----
     # Dinyalakan default sejak v8: sebelumnya mati, dan itu penyebab utama
     # sound effect tidak pernah terdengar di hasil render.
     sfx_enabled: bool = True
-    sfx_gain_db: float = -5.0
+    # Dinaikkan dari -5: loudnorm bekerja di premix dan mengintegrasi pelan,
+    # sehingga transien pendek tertekan relatif terhadap suara bicara yang
+    # kontinu. -2 dB mengembalikan bobotnya tanpa membuat SFX menyakitkan.
+    sfx_gain_db: float = -2.0
     sfx_on_hook: bool = True             # hentakan di awal
     sfx_on_transition: bool = True       # whoosh saat kartu hook memudar
-    sfx_on_emphasis: bool = False        # ding di kata penting (mudah jadi berisik)
+    # DINYALAKAN sejak v10. Sebelumnya False, dan itulah sebab utama "sound effect
+    # tidak terasa": hook/transition/cut ketiganya bunyi dalam 4 detik pertama,
+    # jadi sisa 30-60 detik klip benar-benar tanpa satu pun SFX. Sekarang cue-nya
+    # mengikuti kata kunci pilihan LLM, bukan regex - jadi jatuhnya tepat sasaran.
+    sfx_on_emphasis: bool = True         # ding di kata penting
     sfx_on_cut: bool = True              # klik tepat di titik potong opening
-    sfx_max_cues: int = 6
+    sfx_max_cues: int = 10
+    sfx_min_gap_sec: float = 2.5         # jarak minimal antar cue penekanan
+    # Tiap klip memakai varian file yang berbeda (deterministik dari indeks klip)
+    # supaya batch 3 klip tidak terdengar identik. pick_sfx dulu selalu got[0].
+    sfx_variasi: bool = True
     normalize_loudness: bool = True
     target_lufs: float = -14.0           # standar TikTok/IG/YouTube
 
@@ -183,9 +221,27 @@ class StyleOptions:
     el_sfx_perclip: bool = False
     el_cache_enabled: bool = True
 
+    # ---- penjagaan resolusi sumber (src/downloader.py) ----
+    # Tanpa cookiefile, YouTube menolak dan rantai fallback jatuh ke client
+    # `android` yang cuma 360p. Peringatannya sudah ada tapi gampang terlewat,
+    # dan hasilnya video buram yang terlanjur dianggap jadi.
+    abort_on_low_res: bool = False
+    min_source_height: int = 720
+
     # ---- encoding ----
     video_encoder: str = "auto"          # "auto" | "h264_nvenc" | "libx264"
-    nvenc_cq: int = 21
+    # cq 19 (turun dari 21): TikTok/IG/YouTube meng-encode ULANG apa pun yang
+    # diunggah, jadi artefak dari encode pertama ikut terbawa dan diperparah.
+    # Sedikit bitrate ekstra di sini terbayar di hasil yang dilihat penonton.
+    nvenc_cq: int = 19
+    # p6, bukan p5: GPU modern jauh lebih cepat daripada kebutuhan render ini,
+    # jadi preset yang lebih lambat praktis gratis. Turunkan ke p4/p5 kalau
+    # dijalankan di GPU lama.
+    nvenc_preset: str = "p6"
+    # Adaptive quantization + lookahead: paling terasa pada gradien halus seperti
+    # background blur mode "fit", yang tanpa ini gampang muncul banding.
+    nvenc_spatial_aq: bool = True
+    nvenc_lookahead: int = 20
     x264_crf: int = 18
     x264_preset: str = "veryfast"
     debug_single_pass: bool = True       # False = pakai rantai lama per-langkah (buat debug)

@@ -3,8 +3,39 @@ BACKGROUND MUSIC (BGM)
 
 Taruh file musik di folder ini (.mp3 / .wav / .m4a / .ogg / .flac).
 
-Program memakai file PERTAMA (urut abjad) kalau `bgm_path` di setelan kosong.
-Kalau folder ini kosong, BGM otomatis dilewati tanpa error - render tetap jalan.
+CARA TERBAIK: PISAHKAN PER MOOD
+-------------------------------
+    assets/music/tenang/    assets/music/hangat/    assets/music/tegang/
+    assets/music/gelap/     assets/music/netral/
+
+Kalau disusun begitu, program memilih folder yang cocok dengan topik tiap klip
+(mood ditentukan AI dari judul & hook), lalu MEMUTAR varian di dalamnya - jadi
+klip 1, 2, dan 3 dalam satu batch dapat lagu yang BERBEDA.
+
+Isi minimal 3 lagu per mood sudah cukup menghilangkan kesan berulang.
+
+Kalau file ditaruh langsung di sini tanpa subfolder, semuanya tetap kebaca -
+tapi urutannya cuma abjad, sehingga SETIAP klip memakai lagu yang sama persis.
+Itu penyebab paling sering hasil terdengar "template". Status pustakamu bisa
+dilihat di panel "Asset health" pada tab Settings.
+
+Mood apa artinya
+----------------
+    tenang   ngobrol santai, reflektif, nasihat
+    hangat   cerita personal, nostalgia, sesuatu yang menyenangkan
+    tegang   perdebatan, kritik, pengungkapan, angka yang mengagetkan
+    gelap    topik berat, serius, muram
+    netral   apa saja yang tidak jelas masuk mana
+
+Punya langganan Google AI Pro?
+------------------------------
+Flow Music bisa dipakai untuk membuat trek instrumental sendiri, lalu diunduh
+dan ditaruh di folder mood di atas. Ini pemakaian langganan yang paling langsung
+terasa di hasil akhir - jauh lebih berpengaruh daripada memoles grading.
+
+Minta yang INSTRUMENTAL, tanpa vokal, tanpa melodi menonjol, dan tanpa perubahan
+dinamika mendadak: BGM di sini duduk di -22 dB di bawah suara bicara, jadi lagu
+yang "menarik perhatian" justru merusak.
 
 Kenapa tidak diunduh otomatis oleh setup_assets.py
 --------------------------------------------------
@@ -15,9 +46,10 @@ untuk diposting dan dimonetisasi. Jadi pilih sendiri, dan simpan bukti lisensiny
 
 Sumber yang umum dipakai
 ------------------------
-- YouTube Audio Library  (studio.youtube.com -> Audio Library)
-- Pixabay Music          (pixabay.com/music)
-- Free Music Archive     (freemusicarchive.org, cek lisensi per lagu)
+- Google Flow Music        (ikut langganan Google AI Pro)
+- YouTube Audio Library    (studio.youtube.com -> Audio Library)
+- Pixabay Music            (pixabay.com/music)
+- Free Music Archive       (freemusicarchive.org, cek lisensi per lagu)
 - Uppbeat / Epidemic Sound (berlangganan, lisensi jelas untuk monetisasi)
 
 Tips level

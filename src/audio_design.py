@@ -63,24 +63,90 @@ def list_sfx(role: str = "") -> list:
     return out
 
 
-def pick_sfx(role: str):
+def pick_sfx(role: str, varian: int = 0):
+    """File SFX untuk sebuah peran.
+
+    `varian` biasanya indeks klip. Sebelumnya fungsi ini SELALU mengembalikan
+    got[0], jadi tiap klip dalam satu batch memakai hentakan yang sama persis -
+    tiga klip berturut-turut terdengar seperti template. File varian yang sudah
+    ada di assets/sfx/ (impact.mp3 + impact_01.wav, dst) tidak pernah terpakai.
+    """
     got = list_sfx(role)
-    return got[0] if got else None
+    if not got:
+        return None
+    return got[int(varian) % len(got)]
 
 
-def pick_bgm(style):
-    """Pilih file BGM: style.bgm_path kalau diisi, kalau tidak ambil file pertama
-    di assets/music/. Return None kalau tidak ada - BGM lalu dilewati diam-diam."""
+def daftar_bgm(mood: str = "") -> list:
+    """File musik yang tersedia, dari assets/music/<mood>/ kalau mood diberikan.
+
+    Rantai cadangannya sengaja tidak pernah buntu:
+      1. assets/music/<mood>/   - kalau mood diminta dan folder itu ada isinya
+      2. assets/music/          - file yang tergeletak langsung di situ (pustaka
+                                  lama tanpa subfolder tetap kebaca apa adanya)
+      3. semua subfolder mood   - supaya musik tidak "hilang" kalau user sudah
+                                  memindahkan semuanya ke folder mood tapi mood
+                                  yang diminta kebetulan masih kosong
+    """
+    d = Path(config.MUSIC_DIR)
+    if not d.is_dir():
+        return []
+
+    def audio_di(folder: Path) -> list:
+        try:
+            return [str(f) for f in sorted(folder.iterdir())
+                    if f.is_file() and f.suffix.lower() in AUDIO_EXTS]
+        except OSError:
+            return []
+
+    if mood:
+        got = audio_di(d / mood)
+        if got:
+            return got
+
+    got = audio_di(d)
+    if got:
+        return got
+
+    semua = []
+    for sub in sorted(d.iterdir()):
+        if sub.is_dir():
+            semua += audio_di(sub)
+    return semua
+
+
+def pick_bgm(style, mood: str = "", varian: int = 0):
+    """Pilih file BGM. Return None kalau tidak ada - BGM lalu dilewati diam-diam.
+
+    KENAPA DIUBAH. Versi lama mengembalikan file PERTAMA di assets/music/ (urut
+    abjad), tanpa memperhatikan mood maupun klip keberapa ini. Akibatnya seluruh
+    batch memakai satu lagu yang sama - penyebab langsung kesan "musiknya
+    berulang/murahan", dan mood yang sudah susah payah dipilih LLM di
+    music_gen.mood_untuk() sama sekali tidak terpakai untuk musik sungguhan.
+
+    Sekarang: cari di assets/music/<mood>/ lebih dulu, lalu putar varian
+    berdasarkan indeks klip. Deterministik, bukan acak - render ulang klip yang
+    sama menghasilkan musik yang sama.
+    """
     if getattr(style, "bgm_path", ""):
         p = Path(style.bgm_path)
         return str(p) if p.is_file() else None
-    d = Path(config.MUSIC_DIR)
-    if not d.is_dir():
+
+    pakai_mood = mood if getattr(style, "bgm_per_mood", True) else ""
+    kandidat = daftar_bgm(pakai_mood)
+    if not kandidat:
         return None
-    for f in sorted(d.iterdir()):
-        if f.suffix.lower() in AUDIO_EXTS:
-            return str(f)
-    return None
+
+    if getattr(style, "bgm_hindari_ulang", True) and len(kandidat) > 1:
+        pilihan = kandidat[int(varian) % len(kandidat)]
+    else:
+        pilihan = kandidat[0]
+
+    print(f"[audio] BGM"
+          + (f" mood '{pakai_mood}'" if pakai_mood else "")
+          + f": {Path(pilihan).name}"
+          + (f" ({len(kandidat)} pilihan)" if len(kandidat) > 1 else ""))
+    return pilihan
 
 
 MUSIC_PROMPT_SYSTEM = """Kamu music director untuk video pendek.
@@ -123,7 +189,8 @@ def _music_prompt_for(highlight, style, llm_cfg=None) -> str:
         return default
 
 
-def _pad_prosedural(style, highlight=None, llm_cfg=None, durasi: float = 45.0):
+def _pad_prosedural(style, highlight=None, llm_cfg=None, durasi: float = 45.0,
+                    mood: str = ""):
     """Jaring pengaman terakhir: pad ambient yang disintesis ffmpeg.
 
     Dipakai HANYA kalau tidak ada musik lain sama sekali. Musik pilihan user
@@ -131,13 +198,48 @@ def _pad_prosedural(style, highlight=None, llm_cfg=None, durasi: float = 45.0):
     """
     try:
         from . import music_gen
-        return music_gen.pastikan_ada_bgm(style, highlight, llm_cfg, durasi)
+        return music_gen.pastikan_ada_bgm(style, highlight, llm_cfg, durasi,
+                                          mood=mood)
     except Exception as exc:                         # noqa: BLE001
         print(f"[audio] pad prosedural gagal ({type(exc).__name__}) - BGM dilewati")
         return None
 
 
-def resolve_bgm(style, highlight=None, llm_cfg=None):
+def ada_folder_mood() -> bool:
+    """Apakah assets/music/ sudah disusun per-mood.
+
+    Dipakai untuk memutuskan apakah perlu memanggil LLM penentu mood sama sekali:
+    kalau pustakanya masih datar, mood tidak mengubah apa pun dan panggilannya
+    cuma membakar kuota.
+    """
+    d = Path(config.MUSIC_DIR)
+    if not d.is_dir():
+        return False
+    try:
+        from . import music_gen
+        mood_dikenal = set(music_gen.MOOD_PRESETS)
+    except Exception:                                # noqa: BLE001
+        return False
+    return any(f.is_dir() and f.name.lower() in mood_dikenal for f in d.iterdir())
+
+
+def _mood_untuk_klip(style, highlight, llm_cfg) -> str:
+    """Mood musik untuk klip ini, dihitung SEKALI lalu dipakai bersama oleh
+    pemilih musik dan pad prosedural - supaya LLM tidak dipanggil dua kali."""
+    manual = (getattr(style, "bgm_mood", "auto") or "auto").strip().lower()
+    if manual and manual != "auto":
+        return manual
+    if not ada_folder_mood():
+        return ""
+    try:
+        from . import music_gen
+        return music_gen.mood_untuk(highlight, style, llm_cfg)
+    except Exception as exc:                         # noqa: BLE001
+        print(f"[audio] penentuan mood gagal ({type(exc).__name__}) - abaikan mood")
+        return ""
+
+
+def resolve_bgm(style, highlight=None, llm_cfg=None, varian: int = 0):
     """Tentukan file BGM yang dipakai untuk satu klip.
 
     Urutan prioritas:
@@ -145,20 +247,27 @@ def resolve_bgm(style, highlight=None, llm_cfg=None):
       2. ElevenLabs per-klip                   - kalau mode itu aktif
       3. pad prosedural ffmpeg                 - jaring pengaman, selalu tersedia
 
+    `varian` (indeks klip) menentukan track mana yang dipakai dari pustaka mood,
+    supaya satu batch tidak memakai lagu yang sama berulang-ulang.
+
     SELALU fail-soft: kegagalan apa pun turun ke tingkat berikutnya, karena BGM
     adalah pemanis dan tidak boleh menggagalkan render.
     """
+    mood = _mood_untuk_klip(style, highlight, llm_cfg)
+
     if getattr(style, "audio_source", "library") != "elevenlabs_perclip":
-        return pick_bgm(style) or _pad_prosedural(style, highlight, llm_cfg)
+        return (pick_bgm(style, mood, varian)
+                or _pad_prosedural(style, highlight, llm_cfg, mood=mood))
 
     try:
         from . import elevenlabs_client as el
     except ImportError:
-        return pick_bgm(style)
+        return pick_bgm(style, mood, varian)
 
     if not el.is_configured():
         print("[audio] ElevenLabs belum dikonfigurasi - pakai pustaka lokal")
-        return pick_bgm(style) or _pad_prosedural(style, highlight, llm_cfg)
+        return (pick_bgm(style, mood, varian)
+                or _pad_prosedural(style, highlight, llm_cfg, mood=mood))
 
     prompt = _music_prompt_for(highlight, style, llm_cfg)
     length_ms = int(getattr(style, "el_music_length_ms", 45000))
@@ -176,29 +285,38 @@ def resolve_bgm(style, highlight=None, llm_cfg=None):
         return str(cache)
     except Exception as exc:                         # noqa: BLE001
         print(f"[audio] generate BGM gagal ({exc}) - pakai pustaka lokal")
-        return pick_bgm(style) or _pad_prosedural(style, highlight, llm_cfg)
+        return (pick_bgm(style, mood, varian)
+                or _pad_prosedural(style, highlight, llm_cfg, mood=mood))
 
 
 def build_sfx_cues(style, total_duration: float, hook_duration: float,
-                   words=None) -> list:
+                   words=None, keywords=None, varian: int = 0) -> list:
     """Tentukan kapan tiap SFX dibunyikan.
 
-    Dibatasi `style.sfx_max_cues` dan jarak minimal 1,5 detik - tanpa itu SFX
-    penekanan akan bertumpuk dan hasilnya berisik, bukan dramatis.
+    KENAPA INI DIPERBAIKI. Sebelumnya `sfx_on_emphasis` default False, sehingga
+    yang benar-benar berbunyi cuma hook, transition, dan cut - KETIGANYA jatuh di
+    4 detik pertama. Sisa 30-60 detik klip sama sekali tanpa sound effect, dan
+    itulah sebab keluhan "sound effect tidak begitu berasa". Sekarang cue
+    penekanan aktif dan mengikuti kata kunci pilihan LLM (sumber yang SAMA dengan
+    punch-in), jadi bunyi dan zoom jatuh bersamaan di kata yang tepat.
     """
     if not getattr(style, "sfx_enabled", False):
         return []
 
     gain = float(getattr(style, "sfx_gain_db", -8.0))
+    # Saklar variasi dihormati di sini, satu tempat, bukan di tiap pemanggilan
+    # pick_sfx di bawah - kalau dimatikan, semua klip kembali memakai file pertama.
+    if not getattr(style, "sfx_variasi", True):
+        varian = 0
     cues = []
 
     if getattr(style, "sfx_on_hook", True):
-        p = pick_sfx("hook")
+        p = pick_sfx("hook", varian)
         if p:
             cues.append(SfxCue(p, 0.05, gain, "hook"))
 
     if getattr(style, "sfx_on_transition", True) and hook_duration > 0.5:
-        p = pick_sfx("transition")
+        p = pick_sfx("transition", varian)
         if p:
             cues.append(SfxCue(p, max(0.0, hook_duration - 0.15), gain, "transition"))
 
@@ -206,18 +324,24 @@ def build_sfx_cues(style, total_duration: float, hook_duration: float,
     # klik menandai potongannya - pola yang dipakai editor sungguhan. Dua-duanya
     # dipertahankan karena perannya berbeda.
     if getattr(style, "sfx_on_cut", True) and hook_duration > 0.5:
-        p = pick_sfx("cut")
+        p = pick_sfx("cut", varian)
         if p:
             cues.append(SfxCue(p, hook_duration, gain + 2.0, "cut"))
 
-    if getattr(style, "sfx_on_emphasis", False) and words:
-        from .captions import _is_emphasis
-        p = pick_sfx("emphasis")
+    if getattr(style, "sfx_on_emphasis", True) and words:
+        from .captions import _is_emphasis, _normalisasi_kata
+        p = pick_sfx("emphasis", varian)
         if p:
+            kw = {_normalisasi_kata(k) for k in (keywords or [])
+                  if _normalisasi_kata(k)}
             for w in words:
                 if w.start <= hook_duration:      # jangan tabrakan dengan area hook
                     continue
-                if _is_emphasis(w.text):
+                # Kata kunci LLM jadi sumber utama; regex hanya dipakai kalau LLM
+                # tidak memberi apa-apa, supaya klip tanpa angka/kata ekstrem
+                # tetap dapat aksen.
+                cocok = (_normalisasi_kata(w.text) in kw) if kw else _is_emphasis(w.text)
+                if cocok:
                     cues.append(SfxCue(p, float(w.start), gain, "emphasis"))
 
     # buang yang di luar durasi, urutkan, terapkan jarak minimal & batas jumlah
@@ -225,10 +349,11 @@ def build_sfx_cues(style, total_duration: float, hook_duration: float,
                   key=lambda c: c.at)
     # Jarak minimal antar-cue. Pasangan whoosh+klik di transisi SENGAJA
     # dikecualikan - jaraknya cuma 0,15 detik dan memang harus begitu.
+    jarak_min = float(getattr(style, "sfx_min_gap_sec", 2.5))
     spaced, last = [], -99.0
     for c in cues:
         wajib = c.label in ("cut", "hook")
-        if not wajib and c.at - last < 1.5:
+        if not wajib and c.at - last < jarak_min:
             continue
         spaced.append(c)
         last = c.at

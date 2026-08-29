@@ -58,7 +58,11 @@ FONT_FALLBACK_FAMILIES = [
     "Segoe UI Black", "Impact", "Arial Black", "Arial",
 ]
 FONT_FALLBACK_FILES = ["seguibl.ttf", "impact.ttf", "ariblk.ttf", "arialbd.ttf"]
-EMOJI_FONT_PATH = os.getenv("EMOJI_FONT_PATH", r"C:\Windows\Fonts\seguiemj.ttf")
+# Font emoji BERWARNA untuk overlay emoji (src/emoji_overlay.py).
+# Kosong = biar modul itu yang mencari sendiri; daftar kandidatnya sudah memuat
+# assets/fonts/NotoColorEmoji.ttf, Segoe UI Emoji di Windows, dan lokasi Noto
+# di Linux. Isi ini hanya kalau fontmu ada di tempat yang tidak lazim.
+EMOJI_FONT_PATH = os.getenv("EMOJI_FONT_PATH", "")
 
 # ---- Style caption kata-per-kata (badan clip) ----
 CAPTION_FONT = os.getenv("CAPTION_FONT", "Poppins ExtraBold")

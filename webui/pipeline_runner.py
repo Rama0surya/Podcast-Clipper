@@ -16,7 +16,7 @@ from src import utils, transcribe as transcribe_mod, highlight_finder as hf_mod 
 from src import compose as compose_mod, hook_card, captions as captions_mod  # noqa: E402
 from src import llm_client, downloader as downloader_mod, trimmer  # noqa: E402
 from src import color as color_mod, broll as broll_mod  # noqa: E402
-from src import gemini_video  # noqa: E402
+from src import gemini_video, emoji_overlay  # noqa: E402
 from src.style import StyleOptions  # noqa: E402
 
 
@@ -31,11 +31,13 @@ def run_transcription(video_path, model_size, device, language, cache_json, prog
     )
 
 
-def run_download_youtube(url, out_dir, progress_cb=None, cookiefile=None):
+def run_download_youtube(url, out_dir, progress_cb=None, cookiefile=None, style=None):
     # cookiefile diteruskan eksplisit: tanpa itu YouTube sering hanya memberi 360p
     # lewat client cadangan (lihat downloader.PLAYER_CLIENT_CHAIN).
     return downloader_mod.download_youtube(
         url, out_dir, progress_cb=progress_cb, cookiefile=cookiefile or None,
+        abort_on_low_res=bool(getattr(style, "abort_on_low_res", False)),
+        min_height=int(getattr(style, "min_source_height", 720)),
     )
 
 
@@ -49,20 +51,27 @@ def run_highlight_search(transcript, num_clips, min_score, llm_cfg: llm_client.L
 
 
 def run_highlight_from_youtube(url, transcript, num_clips, min_score, style,
-                               custom_prompt=None, api_key="", progress_cb=None):
+                               custom_prompt=None, api_key="", progress_cb=None,
+                               llm_cfg=None):
     """Cari highlight dengan cara Gemini MENONTON video, bukan membaca transkrip.
 
     Transkrip tetap diperlukan sesudahnya: timestamp dari Gemini di-snap ke batas
     kata memakai transkrip itu, dan caption per-kata juga bersandar padanya.
     """
+    # Model kosong = biar gemini_video memilih dari daftar yang benar-benar ada
+    # di key ini. Menyodorkan konstanta di sini akan mengembalikan masalah lama:
+    # nama model yang sudah ditarik Google tetap dipakai lalu gagal 404.
     items = gemini_video.find_highlights_from_url(
         url, num_clips=num_clips, custom_prompt=custom_prompt,
-        api_key=api_key, model=getattr(style, "gemini_video_model", None)
-        or gemini_video.DEFAULT_MODEL,
+        api_key=api_key, model=getattr(style, "gemini_video_model", "") or "",
         progress_cb=progress_cb,
     )
+    # llm_cfg diteruskan supaya pass refine batas & penulisan ulang hook ikut
+    # jalan di mode ini. Tanpa itu, mode Gemini-video melewatkan penyempurnaan
+    # yang justru paling dibutuhkannya.
     return hf_mod.highlights_dari_items(transcript, items, num_clips=num_clips,
-                                        min_score=min_score, style=style)
+                                        min_score=min_score, style=style,
+                                        llm_cfg=llm_cfg, progress_cb=progress_cb)
 
 
 def render_clip(source_video, transcript, highlight, work_dir, index, style: StyleOptions,
@@ -106,6 +115,7 @@ def run_auto(source: str, num_clips: int, min_score: int, llm_cfg, style: StyleO
         video_path = run_download_youtube(
             source, str(config.TEMP_DIR),
             progress_cb=_scaled_cb(progress_cb, 0.0, 0.12), cookiefile=cookiefile,
+            style=style,
         )
         judul_sumber = downloader_mod.JUDUL_TERAKHIR or Path(video_path).stem
     else:
@@ -139,7 +149,7 @@ def run_auto(source: str, num_clips: int, min_score: int, llm_cfg, style: StyleO
         highlights = run_highlight_from_youtube(
             source, transcript, num_clips=num_clips, min_score=min_score,
             style=style, custom_prompt=custom_prompt, api_key=gemini_api_key,
-            progress_cb=_scaled_cb(progress_cb, 0.55, 0.68),
+            progress_cb=_scaled_cb(progress_cb, 0.55, 0.68), llm_cfg=llm_cfg,
         )
     else:
         highlights = run_highlight_search(
@@ -413,6 +423,7 @@ def preview_clip_frame(video_path: str, transcript, highlight,
         kata = []
 
     kunci = list(getattr(highlight, "keywords", None) or [])
+    margin = compose_mod.hitung_margin_caption(str(tegak), style)
     captions_mod.build_ass(
         kata, str(ass_path), clip_start_offset=0.0,
         width=style.width, height=style.height,
@@ -421,21 +432,49 @@ def preview_clip_frame(video_path: str, transcript, highlight,
         color_primary=utils.hex_to_ass_color(style.caption_color_primary_hex),
         color_emphasis=utils.hex_to_ass_color(style.caption_color_emphasis_hex),
         color_outline=utils.hex_to_ass_color(style.caption_outline_hex),
-        margin_v=compose_mod.hitung_margin_caption(str(tegak), style),
+        margin_v=margin,
         auto_emoji=style.caption_auto_emoji,
         keywords=kunci,
         color_keyword=utils.hex_to_ass_color(style.caption_keyword_hex),
     )
 
-    # 4. ambil satu frame di tengah jendela, dengan caption terbakar di atasnya
+    # 4. emoji: dirender sebagai PNG berwarna, bukan lewat ASS (libass monokrom).
+    #    Preview HARUS memakai jalur yang sama dengan render sungguhan - kalau
+    #    tidak, "look check" tidak lagi memeriksa apa yang benar-benar keluar.
+    emoji_png = None
+    if style.caption_auto_emoji:
+        pasangan = list(getattr(highlight, "emoji_cues", None) or [])
+        if not pasangan:
+            pasangan = captions_mod.emoji_fallback_pairs(kata, maks=1)
+        emoji_cues = emoji_overlay.build_cues(kata, pasangan, style,
+                                              hook_duration=0.0,
+                                              total_duration=PREVIEW_JENDELA_SEC)
+        # Tampilkan emoji yang paling dekat dengan frame yang diambil - kalau
+        # tidak ada yang jatuh di jendela ini, memang tidak ada emoji di sini.
+        tengah = PREVIEW_JENDELA_SEC / 2
+        dekat = [c for c in emoji_cues
+                 if abs(c.at - tengah) <= float(style.caption_emoji_hold_sec)]
+        siap = emoji_overlay.siapkan(dekat[:1], str(tmp), "preview", style)
+        emoji_png = siap[0].png if siap else None
+
+    # 5. ambil satu frame di tengah jendela, dengan caption terbakar di atasnya
     vf = f"ass={utils.ffmpeg_escape_path(str(ass_path))}"
     usable_dir = captions_mod.available_font_dir()
     if usable_dir:
         vf += f":fontsdir={utils.ffmpeg_escape_path(usable_dir)}"
-    utils.run([
-        "ffmpeg", "-y", "-ss", f"{PREVIEW_JENDELA_SEC / 2:.2f}", "-i", str(tegak),
-        "-frames:v", "1", "-vf", vf, out_png,
-    ])
+
+    cmd = ["ffmpeg", "-y", "-ss", f"{PREVIEW_JENDELA_SEC / 2:.2f}", "-i", str(tegak)]
+    if emoji_png:
+        ukuran = int(style.width * float(style.caption_emoji_size_ratio))
+        y = max(int(style.height * 0.12),
+                style.height - int(margin) - int(style.caption_font_size * 1.5) - ukuran)
+        cmd += ["-i", emoji_png, "-filter_complex",
+                f"[0:v]{vf}[v];[v][1:v]overlay=(W-w)/2:{y}[out]",
+                "-map", "[out]"]
+    else:
+        cmd += ["-vf", vf]
+    cmd += ["-frames:v", "1", out_png]
+    utils.run(cmd)
 
     for f in (potong, tegak):
         try:
